@@ -1,0 +1,111 @@
+import { describe, expect, it } from 'vitest'
+import type { ShareSource } from '@shared/types'
+import { CaptureEngine } from '../capture/captureEngine'
+import { makeBridge, makeDisplayMedia } from '../capture/testFakes'
+import { SessionManager } from './sessionManager'
+
+const chrome: ShareSource = { id: 'window:1:0', type: 'window', name: 'Docs - Google Chrome' }
+const notepad: ShareSource = { id: 'window:2:0', type: 'window', name: 'notes.txt - Notepad' }
+
+function setup(prepare = { ok: true } as const) {
+  const { bridge, calls } = makeBridge(prepare)
+  const media = makeDisplayMedia()
+  const engine = new CaptureEngine(bridge, media.fn)
+  const manager = new SessionManager(engine, undefined, () => 1000)
+  const statuses: string[] = []
+  manager.subscribe(() => statuses.push(manager.getSnapshot().status))
+  return { manager, engine, media, calls, statuses }
+}
+
+describe('SessionManager', () => {
+  it('starts idle with no session', () => {
+    const { manager } = setup()
+    expect(manager.getSnapshot()).toEqual({ status: 'idle', session: null, error: null })
+  })
+
+  it('idle -> starting -> sharing, with M1 outputs disabled', async () => {
+    const { manager, statuses } = setup()
+    await manager.start(chrome)
+    const snap = manager.getSnapshot()
+    expect(statuses).toEqual(['starting', 'sharing'])
+    expect(snap.session?.source).toEqual(chrome)
+    expect(snap.session?.startedAt).toBe(1000)
+    expect(snap.session?.outputs.projection.enabled).toBe(false)
+    expect(snap.session?.outputs.network.enabled).toBe(false)
+    expect(manager.getStream()).not.toBeNull()
+  })
+
+  it('stop: sharing -> stopping -> idle, all tracks ended', async () => {
+    const { manager, media, statuses } = setup()
+    await manager.start(chrome)
+    await manager.stop()
+    expect(statuses.slice(-2)).toEqual(['stopping', 'idle'])
+    expect(media.created[0]!.tracks[0]!.readyState).toBe('ended')
+    expect(manager.getStream()).toBeNull()
+  })
+
+  it('switching source stops the old capture before starting the new one', async () => {
+    const { manager, media, calls } = setup()
+    await manager.start(chrome)
+    await manager.start(notepad)
+    expect(calls.prepare).toEqual([chrome.id, notepad.id])
+    expect(media.created[0]!.tracks[0]!.readyState).toBe('ended')
+    expect(media.created[1]!.tracks[0]!.readyState).toBe('live')
+    expect(manager.getSnapshot().session?.source.id).toBe(notepad.id)
+  })
+
+  it('starting the same source twice does not create a duplicate capture', async () => {
+    const { manager, media } = setup()
+    await Promise.all([manager.start(chrome), manager.start(chrome)])
+    expect(media.created).toHaveLength(1)
+  })
+
+  it('source ending reports SOURCE_ENDED and does not fall back to another source', async () => {
+    const { manager, media, calls } = setup()
+    await manager.start(chrome)
+    media.created[0]!.tracks[0]!.endFromSource()
+    const snap = manager.getSnapshot()
+    expect(snap.status).toBe('error')
+    expect(snap.error?.code).toBe('SOURCE_ENDED')
+    expect(snap.session).toBeNull()
+    expect(calls.prepare).toEqual([chrome.id])
+  })
+
+  it('prepare failure lands in error state with actionable message', async () => {
+    const { manager } = setup({ ok: false, code: 'SOURCE_NOT_FOUND' } as never)
+    await manager.start(chrome)
+    expect(manager.getSnapshot().status).toBe('error')
+    expect(manager.getSnapshot().error?.message).toMatch(/Refresh/)
+  })
+
+  it('stop during starting cancels and returns to idle without a live stream', async () => {
+    const { manager, media } = setup()
+    media.defer()
+    const starting = manager.start(chrome)
+    await Promise.resolve()
+    await Promise.resolve()
+    const stopping = manager.stop()
+    media.release()
+    await Promise.all([starting, stopping])
+    expect(manager.getSnapshot().status).toBe('idle')
+    expect(media.created.every((s) => s.tracks.every((t) => t.readyState === 'ended'))).toBe(true)
+  })
+
+  it('error can be cleared back to idle, and a new share can start', async () => {
+    const { manager, media } = setup()
+    await manager.start(chrome)
+    media.created[0]!.tracks[0]!.endFromSource()
+    manager.clearError()
+    expect(manager.getSnapshot().status).toBe('idle')
+    await manager.start(notepad)
+    expect(manager.getSnapshot().status).toBe('sharing')
+  })
+
+  it('dispose() stops capture synchronously', async () => {
+    const { manager, media } = setup()
+    await manager.start(chrome)
+    manager.dispose()
+    expect(media.created[0]!.tracks[0]!.readyState).toBe('ended')
+    expect(manager.getSnapshot().status).toBe('idle')
+  })
+})
