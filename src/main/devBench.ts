@@ -264,6 +264,124 @@ export async function runBench(
         if (live !== 0) throw new Error(`Leaked ${live} live tracks after ${stressCount}x start/stop`)
         return { iterations: stressCount, liveTracksAfter: live }
       })
+
+      // Scenario 5 (Part B): Unthrottled 60fps sustained 30s measurement (backgroundThrottling=false, uncovered on secondary display)
+      const secArg = process.argv.find((a) => a.startsWith('--seconds='))
+      const durationSec = secArg ? Math.max(5, Number(secArg.split('=')[1]) || 30) : 30
+      await runScenario('sustained60fps', (durationSec + 15) * 1000, async () => {
+        const animWin = new BrowserWindow({
+          x: helperDisplay.bounds.x + 40,
+          y: helperDisplay.bounds.y + 40,
+          width: 1120,
+          height: 680,
+          title: 'SF Bench Anim 60fps',
+          show: false,
+          focusable: false,
+          skipTaskbar: true,
+          webPreferences: { backgroundThrottling: false }
+        })
+        helperWindows.push(animWin)
+        await animWin.loadURL(
+          'data:text/html,' +
+            encodeURIComponent(`<!doctype html><title>SF Bench Anim 60fps</title><body style="margin:0;background:#111;overflow:hidden"><canvas id="c" width="1120" height="680"></canvas><script>
+            const g=document.getElementById('c').getContext('2d');
+            window.__produced = 0; window.__startMs = performance.now();
+            function loop(){
+              window.__produced++;
+              const f = window.__produced;
+              g.fillStyle='#111'; g.fillRect(0,0,1120,680);
+              g.fillStyle='#4c8dff'; g.fillRect((f*13)%1040,80,80,520);
+              g.fillStyle='#fff'; g.font='42px monospace'; g.fillText('Frame '+f,32,64);
+              requestAnimationFrame(loop);
+            }
+            requestAnimationFrame(loop);</script></body>`)
+        )
+        animWin.showInactive()
+        await sleep(500)
+
+        const allWins = await js<{ windows: Array<{ id: string; name: string }> }>('return window.screenflow.listSources({ includeThumbnails: false })')
+        const animSrc = allWins.windows.find((w) => w.name === 'SF Bench Anim 60fps')
+        if (!animSrc) throw new Error('SF Bench Anim 60fps window not found')
+
+        const animJson = JSON.stringify({ ...animSrc, type: 'window' })
+        const prodBefore = await animWin.webContents.executeJavaScript('window.__produced')
+        const tMeasureStart = performance.now()
+
+        const stats = await js<{
+          videoWidth: number
+          videoHeight: number
+          receivedFrames: number
+          avgFps: number
+          frameIntervalMedianMs: number
+          frameIntervalP95Ms: number
+          playbackTotalFrames: number
+          playbackDroppedFrames: number
+          droppedPct: number
+        }>(`
+          const { sessionManager: m, projection: p } = window.__sf;
+          await m.start(${animJson});
+          await m.setProjection(true, ${JSON.stringify(preferredDisplay.id)});
+          await new Promise(r => setTimeout(r, 300));
+          const pv = p.getVideoElement();
+          if (!pv) throw new Error('Projection video element missing');
+          const qBefore = pv.getVideoPlaybackQuality();
+          const deltas = [];
+          let last = null;
+          let frames = 0;
+          const endAt = performance.now() + ${durationSec * 1000};
+          await new Promise((resolve) => {
+            let done = false;
+            const finish = () => { if (!done) { done = true; resolve(); } };
+            const guard = setTimeout(finish, ${durationSec * 1000 + 3000});
+            const tick = (now) => {
+              if (done) return;
+              if (last !== null) deltas.push(now - last);
+              last = now;
+              frames++;
+              if (now >= endAt) { clearTimeout(guard); finish(); }
+              else pv.requestVideoFrameCallback(tick);
+            };
+            pv.requestVideoFrameCallback(tick);
+          });
+          const qAfter = pv.getVideoPlaybackQuality();
+          const videoWidth = pv.videoWidth;
+          const videoHeight = pv.videoHeight;
+          await m.stop();
+          deltas.sort((a, b) => a - b);
+          const p50 = deltas.length ? +(deltas[Math.floor(deltas.length * 0.5)]).toFixed(2) : 0;
+          const p95 = deltas.length ? +(deltas[Math.floor(deltas.length * 0.95)]).toFixed(2) : 0;
+          const dropped = qAfter.droppedVideoFrames - qBefore.droppedVideoFrames;
+          const total = qAfter.totalVideoFrames - qBefore.totalVideoFrames;
+          return {
+            videoWidth,
+            videoHeight,
+            receivedFrames: frames,
+            avgFps: +(frames / ${durationSec}).toFixed(1),
+            frameIntervalMedianMs: p50,
+            frameIntervalP95Ms: p95,
+            playbackTotalFrames: total,
+            playbackDroppedFrames: dropped,
+            droppedPct: total > 0 ? +((dropped / total) * 100).toFixed(2) : 0
+          };
+        `)
+
+        const elapsedSec = (performance.now() - tMeasureStart) / 1000
+        const prodAfter = await animWin.webContents.executeJavaScript('window.__produced')
+        const sourceProducedFps = +((prodAfter - prodBefore) / elapsedSec).toFixed(1)
+        const expectedFrames = Math.round(Math.min(60, sourceProducedFps) * durationSec)
+        const sufficientFrames = expectedFrames > 0 && stats.receivedFrames >= expectedFrames * 0.8
+        const verdict = !sufficientFrames ? 'CHƯA ĐO ĐƯỢC' : stats.droppedPct < 2 ? 'PASS' : 'FAIL'
+
+        if (!animWin.isDestroyed()) animWin.close()
+        return {
+          verdict,
+          durationSec,
+          source: '1120x680 Canvas rAF (backgroundThrottling=false, uncovered on secondary display)',
+          sourceProducedFps,
+          expectedFrames,
+          ...stats
+        }
+      })
     } else {
       // Tier 3 (visual, invasive — ONLY run when user explicitly runs `npm run bench:visual`)
       const screen0Json = JSON.stringify({ ...sources0.screens[0], type: 'screen' })
