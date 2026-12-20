@@ -78,3 +78,13 @@
   1. *Zustand in M1*: Lightweight, but unnecessary when `SessionManager` already needs to be unit-testable in pure Node/Vitest without React.
 - **Reasoning:** Maximizes testability of session lifecycle and state transitions in Vitest while keeping M1 dependencies minimal.
 - **Consequences:** Zero extra state-management dependency in M1; pure unit tests cover all state transitions.
+
+---
+
+## ADR-007: Linter = oxlint (not ESLint + typescript-eslint)
+
+- **Status:** Accepted (M2.5 pre-step)
+- **Context:** Project uses TypeScript 7 (native compiler). TS 7 ships no JS compiler API (`require('typescript').createSourceFile` is undefined) and `typescript-eslint@8.76` peers `typescript <6.1`, so ESLint's TypeScript parser cannot run.
+- **Decision:** Use **oxlint** (standalone, parses TS/JSX itself) with `typescript`, `react` (incl. hooks), `oxc`, `unicorn` plugins; `correctness` = error, `suspicious` = warn; CI runs `oxlint --deny-warnings`.
+- **Alternatives:** Downgrade to TS 6 for ESLint (loses TS 7 speed, churn); ESLint without type info via Babel parser (fragile with TS syntax).
+- **Consequences:** No type-aware lint rules; type safety stays with `tsc --noEmit` strict. Revisit if typescript-eslint gains TS 7 support.

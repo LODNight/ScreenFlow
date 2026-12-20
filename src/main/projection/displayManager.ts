@@ -5,7 +5,7 @@ export type RawDisplay = Pick<Display, 'id' | 'bounds' | 'scaleFactor'> & { labe
 
 /** Normalizes Electron Display objects into serializable DisplayInfo, primary first. */
 export function normalizeDisplays(displays: readonly RawDisplay[], primaryId: number): DisplayInfo[] {
-  const sorted = [...displays].sort((a, b) => {
+  const sorted = displays.toSorted((a, b) => {
     if (a.id === primaryId) return -1
     if (b.id === primaryId) return 1
     return a.bounds.x - b.bounds.x || a.bounds.y - b.bounds.y

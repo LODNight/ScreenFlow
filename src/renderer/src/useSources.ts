@@ -16,8 +16,7 @@ export function useSources(): SourcesState {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<AppError | null>(null)
 
-  const refresh = useCallback(() => {
-    setLoading(true)
+  const load = useCallback(() => {
     window.screenflow
       .listSources()
       .then((result) => {
@@ -33,7 +32,14 @@ export function useSources(): SourcesState {
       .finally(() => setLoading(false))
   }, [])
 
-  useEffect(refresh, [refresh])
+  const refresh = useCallback(() => {
+    setLoading(true)
+    load()
+  }, [load])
+
+  useEffect(() => {
+    load()
+  }, [load])
 
   return { screens, windows, loading, error, refresh }
 }

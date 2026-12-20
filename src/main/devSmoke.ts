@@ -1,6 +1,8 @@
 import { app, BrowserWindow, screen } from 'electron'
 import type { ProjectionManager } from './projection/projectionManager'
 
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
 /**
  * Dev-only end-to-end check (`npm run smoke`). Drives the real renderer
  * SessionManager/CaptureEngine through the real IPC + display-media gate on
@@ -10,7 +12,6 @@ export async function runSmoke(control: BrowserWindow, projection: ProjectionMan
   const results: Array<{ name: string; ok: boolean; detail?: unknown }> = []
   const check = (name: string, ok: boolean, detail?: unknown) => results.push({ name, ok, detail })
   const js = <T>(code: string): Promise<T> => control.webContents.executeJavaScript(`(async () => { ${code} })()`)
-  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
   try {
     await new Promise<void>((r) => (control.webContents.isLoading() ? control.webContents.once('did-finish-load', () => r()) : r()))

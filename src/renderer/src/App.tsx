@@ -15,7 +15,11 @@ export function App({ sessionManager, engine }: Props) {
   const sources = useSources()
   const displays = useDisplays()
   const [selectedId, setSelectedId] = useState<string | null>(null)
-  const [targetDisplayId, setTargetDisplayId] = useState<string | null>(null)
+  const [chosenDisplayId, setTargetDisplayId] = useState<string | null>(null)
+  // Derived, not synced via effect: fall back to the first secondary display when the choice is gone.
+  const targetDisplayId = displays.some((d) => d.id === chosenDisplayId)
+    ? chosenDisplayId
+    : ((displays.find((d) => !d.isPrimary) ?? displays[0])?.id ?? null)
 
   const all = [...sources.screens, ...sources.windows]
   const selected = all.find((s) => s.id === selectedId) ?? null
@@ -29,22 +33,12 @@ export function App({ sessionManager, engine }: Props) {
     !!selected.displayId &&
     selected.displayId === targetDisplayId
 
-  // Pick a default projection display (prefer secondary) when display list loads or selected display disappears.
-  useEffect(() => {
-    if (displays.length === 0) {
-      setTargetDisplayId(null)
-      return
-    }
-    if (!targetDisplayId || !displays.some((d) => d.id === targetDisplayId)) {
-      const preferred = displays.find((d) => !d.isPrimary) ?? displays[0]!
-      setTargetDisplayId(preferred.id)
-    }
-  }, [displays, targetDisplayId])
-
   // A source that ended is gone from the OS list; refresh so the UI does not offer it again.
+  const refreshSources = sources.refresh
+  const errorCode = snap.error?.code
   useEffect(() => {
-    if (snap.error?.code === 'SOURCE_ENDED' || snap.error?.code === 'SOURCE_NOT_FOUND') sources.refresh()
-  }, [snap.error, sources.refresh])
+    if (errorCode === 'SOURCE_ENDED' || errorCode === 'SOURCE_NOT_FOUND') refreshSources()
+  }, [errorCode, refreshSources])
 
   const onSelect = (source: ShareSource) => {
     setSelectedId(source.id)
@@ -334,7 +328,8 @@ function Diagnostics({ stream, liveTracks }: { stream: MediaStream | null; liveT
   const settings = stream?.getVideoTracks()[0]?.getSettings()
 
   useEffect(() => {
-    if (settings) console.info('[ScreenFlow] capture settings', settings)
+    const s = stream?.getVideoTracks()[0]?.getSettings()
+    if (s) console.info('[ScreenFlow] capture settings', s)
   }, [stream])
 
   return (

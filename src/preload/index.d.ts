@@ -6,5 +6,3 @@ declare global {
     projectionBridge?: ProjectionBridgeApi
   }
 }
-
-export {}
