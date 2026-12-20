@@ -4,14 +4,24 @@ import {
   BrowserWindow,
   desktopCapturer,
   ipcMain,
+  screen,
   session,
   type IpcMainInvokeEvent,
   type WebContents,
   type WebFrameMain
 } from 'electron'
-import { IPC, type ListSourcesResult, type PrepareCaptureResult } from '../shared/ipc'
+import {
+  IPC,
+  isValidProjectionSignal,
+  type ListSourcesResult,
+  type OpenProjectionResult,
+  type PrepareCaptureResult
+} from '../shared/ipc'
+import type { DisplayInfo } from '../shared/types'
 import { findSource, listShareSources, type GetSources } from './sources/sourceManager'
 import { DisplayMediaGate } from './capture/displayMediaGate'
+import { normalizeDisplays } from './projection/displayManager'
+import { ProjectionManager, projectionPreloadPath } from './projection/projectionManager'
 import { runSmoke } from './devSmoke'
 
 const SMOKE = process.argv.includes('--smoke') && !app.isPackaged
@@ -19,6 +29,13 @@ const SMOKE = process.argv.includes('--smoke') && !app.isPackaged
 const getSources: GetSources = (options) => desktopCapturer.getSources(options)
 const gate = new DisplayMediaGate((id) => findSource(getSources, id))
 let mainWindow: BrowserWindow | null = null
+let projectionManager: ProjectionManager | null = null
+
+function loadRendererPage(win: BrowserWindow, hash?: string): void {
+  const devUrl = process.env['ELECTRON_RENDERER_URL']
+  if (devUrl) void win.loadURL(hash ? `${devUrl}#${hash}` : devUrl)
+  else void win.loadFile(join(__dirname, '../renderer/index.html'), { hash })
+}
 
 function isControlFrame(frame: WebFrameMain | null | undefined): boolean {
   const main = mainWindow?.webContents.mainFrame
@@ -29,16 +46,31 @@ function isControlSender(event: IpcMainInvokeEvent): boolean {
   return event.sender === mainWindow?.webContents && isControlFrame(event.senderFrame)
 }
 
+function isProjectionSender(event: IpcMainInvokeEvent): boolean {
+  const wc = projectionManager?.getWebContents()
+  return !!wc && event.sender === wc
+}
+
 function isControlContents(contents: WebContents | null): boolean {
   return !!contents && contents === mainWindow?.webContents
+}
+
+function currentDisplays(): DisplayInfo[] {
+  return normalizeDisplays(screen.getAllDisplays(), screen.getPrimaryDisplay().id)
+}
+
+function broadcastDisplays(): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send(IPC.displaysChanged, currentDisplays())
+  }
 }
 
 function createMainWindow(): BrowserWindow {
   const win = new BrowserWindow({
     width: 1280,
-    height: 800,
+    height: 820,
     minWidth: 960,
-    minHeight: 600,
+    minHeight: 620,
     show: false,
     title: 'ScreenFlow',
     backgroundColor: '#111315',
@@ -56,13 +88,11 @@ function createMainWindow(): BrowserWindow {
   win.webContents.on('will-navigate', (event) => event.preventDefault())
   win.on('closed', () => {
     gate.clear()
+    projectionManager?.close('closed')
     mainWindow = null
   })
 
-  const hash = SMOKE ? 'smoke' : undefined
-  const devUrl = process.env['ELECTRON_RENDERER_URL']
-  if (devUrl) void win.loadURL(hash ? `${devUrl}#${hash}` : devUrl)
-  else void win.loadFile(join(__dirname, '../renderer/index.html'), { hash })
+  loadRendererPage(win, SMOKE ? 'smoke' : undefined)
   return win
 }
 
@@ -70,8 +100,10 @@ function registerIpc(): void {
   ipcMain.handle(IPC.listSources, async (event): Promise<ListSourcesResult> => {
     if (!isControlSender(event) || !mainWindow) return { ok: false, code: 'UNAUTHORIZED_SENDER' }
     try {
-      // Never offer the control window itself as a capture source.
+      // Never offer ScreenFlow's control or projection window as a capture source.
       const exclude = [mainWindow.getMediaSourceId()]
+      const projId = projectionManager?.getMediaSourceId()
+      if (projId) exclude.push(projId)
       return { ok: true, ...(await listShareSources(getSources, exclude)) }
     } catch (err) {
       return { ok: false, code: 'SOURCES_UNAVAILABLE', detail: err instanceof Error ? err.message : String(err) }
@@ -86,6 +118,32 @@ function registerIpc(): void {
   ipcMain.handle(IPC.clearPendingCapture, (event) => {
     if (isControlSender(event)) gate.clear()
   })
+
+  ipcMain.handle(IPC.listDisplays, (event): DisplayInfo[] => {
+    if (!isControlSender(event)) return []
+    return currentDisplays()
+  })
+
+  ipcMain.handle(IPC.openProjection, (event, displayId: unknown): OpenProjectionResult => {
+    if (!isControlSender(event) || !projectionManager) return { ok: false, code: 'UNAUTHORIZED_SENDER' }
+    return projectionManager.open(displayId)
+  })
+
+  ipcMain.handle(IPC.closeProjection, (event) => {
+    if (!projectionManager) return
+    if (isControlSender(event) || isProjectionSender(event)) {
+      projectionManager.close('closed')
+    }
+  })
+
+  ipcMain.handle(IPC.projectionSignal, (event, signal: unknown) => {
+    if (!isValidProjectionSignal(signal) || !projectionManager) return
+    if (isControlSender(event)) {
+      projectionManager.forwardSignalToProjection(signal)
+    } else if (isProjectionSender(event) && mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send(IPC.projectionSignal, signal)
+    }
+  })
 }
 
 function registerSessionHandlers(): void {
@@ -93,8 +151,17 @@ function registerSessionHandlers(): void {
 
   // Only the control window may capture, and only the source it explicitly prepared.
   ses.setDisplayMediaRequestHandler(async (request, callback) => {
-    const source = isControlFrame(request.frame) && request.videoRequested ? await gate.consume() : null
-    callback(source ? { video: source } : null)
+    if (!isControlFrame(request.frame) || !request.videoRequested) {
+      callback(null)
+      return
+    }
+    const source = await gate.consume()
+    if (!source) {
+      console.warn('[ScreenFlow] displayMedia request denied: no valid prepared source')
+      callback(null)
+      return
+    }
+    callback({ video: source })
   })
 
   // Screen capture only; camera/microphone ('media') and everything else is denied.
@@ -105,11 +172,33 @@ function registerSessionHandlers(): void {
   ses.setPermissionCheckHandler((contents, permission) => isControlContents(contents) && allowed.has(permission))
 }
 
+function registerDisplayListeners(): void {
+  screen.on('display-added', () => broadcastDisplays())
+  screen.on('display-removed', (_event, oldDisplay) => {
+    projectionManager?.handleDisplayRemoved(oldDisplay)
+    broadcastDisplays()
+  })
+  screen.on('display-metrics-changed', (_event, display) => {
+    projectionManager?.handleDisplayMetricsChanged(display)
+    broadcastDisplays()
+  })
+}
+
 app.whenReady().then(() => {
+  projectionManager = new ProjectionManager(
+    projectionPreloadPath(__dirname),
+    (win) => loadRendererPage(win, 'projection'),
+    (state) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send(IPC.projectionState, state)
+      }
+    }
+  )
   registerIpc()
   registerSessionHandlers()
+  registerDisplayListeners()
   mainWindow = createMainWindow()
-  if (SMOKE) void runSmoke(mainWindow)
+  if (SMOKE) void runSmoke(mainWindow, projectionManager)
 })
 
 app.on('window-all-closed', () => app.quit())

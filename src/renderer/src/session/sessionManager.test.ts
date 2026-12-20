@@ -1,29 +1,76 @@
 import { describe, expect, it } from 'vitest'
+import { CaptureError } from '@shared/errors'
 import type { ShareSource } from '@shared/types'
 import { CaptureEngine } from '../capture/captureEngine'
 import { makeBridge, makeDisplayMedia } from '../capture/testFakes'
+import type { ProjectionClosedEvent, ProjectionOutputPort } from '../projection/projectionOutput'
 import { SessionManager } from './sessionManager'
 
 const chrome: ShareSource = { id: 'window:1:0', type: 'window', name: 'Docs - Google Chrome' }
 const notepad: ShareSource = { id: 'window:2:0', type: 'window', name: 'notes.txt - Notepad' }
 
-function setup(prepare = { ok: true } as const) {
+function makeFakeProjection() {
+  const calls = {
+    start: [] as string[],
+    move: [] as string[],
+    updateStream: 0,
+    stop: 0,
+    dispose: 0
+  }
+  let failStart: Error | null = null
+  const closeListeners = new Set<(e: ProjectionClosedEvent) => void>()
+
+  const port: ProjectionOutputPort = {
+    start: async (displayId) => {
+      calls.start.push(displayId)
+      if (failStart) throw failStart
+    },
+    moveDisplay: async (displayId) => {
+      calls.move.push(displayId)
+    },
+    updateStream: async () => {
+      calls.updateStream++
+    },
+    stop: async () => {
+      calls.stop++
+    },
+    onExternalClose: (cb) => {
+      closeListeners.add(cb)
+      return () => closeListeners.delete(cb)
+    },
+    dispose: () => {
+      calls.dispose++
+    }
+  }
+
+  return {
+    port,
+    calls,
+    setFailStart: (e: Error | null) => (failStart = e),
+    emitExternalClose: (reason: 'closed' | 'display-removed') => {
+      for (const cb of closeListeners) cb({ reason })
+    }
+  }
+}
+
+function setup(prepare = { ok: true } as const, withProjection = false) {
   const { bridge, calls } = makeBridge(prepare)
   const media = makeDisplayMedia()
   const engine = new CaptureEngine(bridge, media.fn)
-  const manager = new SessionManager(engine, undefined, () => 1000)
+  const projection = withProjection ? makeFakeProjection() : undefined
+  const manager = new SessionManager(engine, undefined, () => 1000, projection?.port)
   const statuses: string[] = []
   manager.subscribe(() => statuses.push(manager.getSnapshot().status))
-  return { manager, engine, media, calls, statuses }
+  return { manager, engine, media, calls, statuses, projection }
 }
 
 describe('SessionManager', () => {
   it('starts idle with no session', () => {
     const { manager } = setup()
-    expect(manager.getSnapshot()).toEqual({ status: 'idle', session: null, error: null })
+    expect(manager.getSnapshot()).toMatchObject({ status: 'idle', session: null, error: null })
   })
 
-  it('idle -> starting -> sharing, with M1 outputs disabled', async () => {
+  it('idle -> starting -> sharing, with outputs disabled by default', async () => {
     const { manager, statuses } = setup()
     await manager.start(chrome)
     const snap = manager.getSnapshot()
@@ -107,5 +154,74 @@ describe('SessionManager', () => {
     manager.dispose()
     expect(media.created[0]!.tracks[0]!.readyState).toBe('ended')
     expect(manager.getSnapshot().status).toBe('idle')
+  })
+
+  // --- M2 Local Projection tests ---
+
+  it('toggling projection on/off during active sharing does not restart capture', async () => {
+    const { manager, media, projection } = setup({ ok: true }, true)
+    await manager.start(chrome)
+    await manager.setProjection(true, '20')
+    expect(projection!.calls.start).toEqual(['20'])
+    expect(manager.getSnapshot().projectionOutput.status).toBe('active')
+    expect(media.created).toHaveLength(1)
+
+    await manager.setProjection(false, '20')
+    expect(projection!.calls.stop).toBe(1)
+    expect(manager.getSnapshot().projectionOutput.status).toBe('disabled')
+    expect(manager.getSnapshot().status).toBe('sharing')
+    expect(media.created).toHaveLength(1)
+  })
+
+  it('pre-enabling projection before start activates projection once capture starts', async () => {
+    const { manager, projection } = setup({ ok: true }, true)
+    await manager.setProjection(true, '20')
+    expect(projection!.calls.start).toEqual([])
+    await manager.start(chrome)
+    expect(projection!.calls.start).toEqual(['20'])
+    expect(manager.getSnapshot().projectionOutput.status).toBe('active')
+  })
+
+  it('switching source while projecting updates stream without restarting projection window', async () => {
+    const { manager, projection } = setup({ ok: true }, true)
+    await manager.setProjection(true, '20')
+    await manager.start(chrome)
+    await manager.start(notepad)
+    expect(projection!.calls.start).toEqual(['20'])
+    expect(projection!.calls.updateStream).toBe(1)
+    expect(manager.getSnapshot().projectionOutput.status).toBe('active')
+  })
+
+  it('changing target display while active moves display without restarting capture', async () => {
+    const { manager, media, projection } = setup({ ok: true }, true)
+    await manager.setProjection(true, '20')
+    await manager.start(chrome)
+    await manager.setProjection(true, '10')
+    expect(projection!.calls.move).toEqual(['10'])
+    expect(media.created).toHaveLength(1)
+  })
+
+  it('display disconnect disables projection with error but keeps capture running', async () => {
+    const { manager, media, projection } = setup({ ok: true }, true)
+    await manager.setProjection(true, '20')
+    await manager.start(chrome)
+    projection!.emitExternalClose('display-removed')
+    const snap = manager.getSnapshot()
+    expect(snap.status).toBe('sharing')
+    expect(snap.projectionEnabled).toBe(false)
+    expect(snap.projectionOutput.status).toBe('error')
+    expect(snap.projectionOutput.errorMessage).toMatch(/disconnected/i)
+    expect(media.created[0]!.tracks[0]!.readyState).toBe('live')
+  })
+
+  it('projection start failure reports output error without stopping capture', async () => {
+    const { manager, projection } = setup({ ok: true }, true)
+    projection!.setFailStart(new CaptureError('DISPLAY_NOT_FOUND'))
+    await manager.setProjection(true, '99')
+    await manager.start(chrome)
+    const snap = manager.getSnapshot()
+    expect(snap.status).toBe('sharing')
+    expect(snap.projectionOutput.status).toBe('error')
+    expect(snap.projectionOutput.errorMessage).toMatch(/display/i)
   })
 })

@@ -47,14 +47,9 @@ export class CaptureEngine {
 
     let stream: MediaStream
     try {
-      stream = await this.getDisplayMedia({
-        audio: false,
-        video: {
-          width: { max: options.width ?? DEFAULT_CAPTURE_OPTIONS.width },
-          height: { max: options.height ?? DEFAULT_CAPTURE_OPTIONS.height },
-          frameRate: { ideal: options.frameRate ?? DEFAULT_CAPTURE_OPTIONS.frameRate, max: options.frameRate ?? DEFAULT_CAPTURE_OPTIONS.frameRate }
-        }
-      })
+      // Request with video: true so Chromium never rejects a window/monitor with
+      // "AbortError: Invalid capture constraints"; apply conservative limits best-effort below.
+      stream = await this.getDisplayMedia({ audio: false, video: true })
     } catch (err) {
       await this.bridge.clearPendingCapture()
       throw mapDisplayMediaError(err)
@@ -70,6 +65,17 @@ export class CaptureEngine {
     if (!track || track.readyState !== 'live') {
       stopAll(stream)
       throw new CaptureError('NO_VIDEO_TRACK')
+    }
+
+    if (typeof track.applyConstraints === 'function') {
+      const fps = options.frameRate ?? DEFAULT_CAPTURE_OPTIONS.frameRate
+      await track
+        .applyConstraints({
+          width: { max: options.width ?? DEFAULT_CAPTURE_OPTIONS.width },
+          height: { max: options.height ?? DEFAULT_CAPTURE_OPTIONS.height },
+          frameRate: { ideal: fps, max: fps }
+        })
+        .catch(() => undefined)
     }
 
     track.addEventListener('ended', () => this.handleTrackEnded(stream), { once: true })

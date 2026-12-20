@@ -56,9 +56,9 @@
 
 ---
 
-## ADR-005: Cross-Window Media Routing Strategy (Deferred to M2)
+## ADR-005: Cross-Window Media Routing Strategy (M2)
 
-- **Status:** Proposed (for M2 validation)
+- **Status:** Accepted (M2) — validated on Electron 45.8.2 / Win 11 26300 via `npm run smoke`: Local Loopback WebRTC (`RTCPeerConnection({ iceServers: [] })`) signaled over Electron IPC connects reliably with `1` live capture track, supports seamless `sender.replaceTrack()` on source switch, and keeps `sandbox: true` on both windows (`projection.js` preload is self-contained with zero capture/control APIs).
 - **Context:** `MediaStream` cannot be serialized across Electron IPC. M2 requires routing the single captured `MediaStream` from the Control Renderer to a dedicated Projection `BrowserWindow` on a secondary display without duplicating capture.
 - **Decision:** Target **Local Loopback WebRTC (`RTCPeerConnection`)** over IPC signaling as the primary M2 architecture, with **same-process `window.open()` + `setWindowOpenHandler`** documented as a zero-copy fallback if M2 benchmarks show excessive latency or GPU overhead.
 - **Alternatives Considered:**

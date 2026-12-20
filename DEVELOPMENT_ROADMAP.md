@@ -43,7 +43,7 @@
 ---
 
 ## M2 — Local Projection
-- **Status:** `TODO` (Blocked on M1 approval)
+- **Status:** `DONE` (verified & approved 2026-12-20; 35/35 unit tests + 20/20 real Electron smoke checks + human multi-monitor check passed).
 - **Dependencies:** M1 verified and approved.
 - **Scope:**
   - Enumerate displays via `electron.screen`.

@@ -37,3 +37,17 @@
 - Closing captured window → `SOURCE_ENDED`, 0 live tracks, no fallback; restarting the vanished source → `SOURCE_NOT_FOUND`.
 - `getDisplayMedia` without `prepareCapture` → rejected (`AbortError`).
 - 20× start/stop → idle, 0 live tracks.
+
+---
+
+## M2 — Local Projection — `DONE` (verified & approved 2026-12-20)
+
+| ID | Task | Status | Evidence / Notes |
+| :--- | :--- | :--- | :--- |
+| M2-1 | Commit & push M0 + M1 to `origin/main` | `DONE` | Commit `14a150a` pushed to `https://github.com/LODNight/ScreenFlow.git`. |
+| M2-2 | Extend `src/shared/` with `DisplayInfo`, projection IPC & error codes | `DONE` | `src/shared/{types,errors,ipc}.ts`. |
+| M2-3 | Implement Main `DisplayManager` (`electron.screen`) + `ProjectionManager` + sandboxed `projection.ts` preload | `DONE` | 4 unit tests (`displayManager.test.ts`); excludes projection window from sources; handles `display-removed` & `display-metrics-changed`. |
+| M2-4 | Implement Loopback WebRTC routing (`LoopbackProjectionOutput` + content-only `ProjectionView`) | `DONE` | Single capture track routed over loopback `RTCPeerConnection` + `replaceTrack` on source switch; `Esc` safe exit. |
+| M2-5 | Wire independent Projection toggle & target display selector into `SessionManager` & Control UI | `DONE` | 6 new M2 unit tests in `sessionManager.test.ts`; toggling/failing projection never stops capture. |
+| M2-6 | Run typecheck, Vitest (35/35), build, and M1+M2 Electron smoke (17/17) | `DONE` | `typecheck=0`, `35/35` unit tests, `17/17` real Electron smoke on 2 displays. |
+| M2-7 | Manual multi-monitor verification (human) | `DONE` | User verified on 2026-12-20 after mixed-DPI fullscreen fix, loopback bitrate tuning, and `video: true` + `applyConstraints` fix (`20/20` smoke checks). |

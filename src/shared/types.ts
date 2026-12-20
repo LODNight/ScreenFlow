@@ -32,6 +32,21 @@ export interface ShareSession {
   errorMessage?: string
 }
 
+export interface DisplayBounds {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export interface DisplayInfo {
+  id: string
+  label: string
+  bounds: DisplayBounds
+  scaleFactor: number
+  isPrimary: boolean
+}
+
 export interface CaptureOptions {
   width?: number
   height?: number

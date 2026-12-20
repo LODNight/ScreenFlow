@@ -9,6 +9,9 @@ export type ErrorCode =
   | 'ALREADY_CAPTURING'
   | 'CANCELLED'
   | 'UNAUTHORIZED_SENDER'
+  | 'DISPLAY_NOT_FOUND'
+  | 'DISPLAY_DISCONNECTED'
+  | 'PROJECTION_FAILED'
 
 export interface AppError {
   code: ErrorCode
@@ -25,7 +28,10 @@ const MESSAGES: Record<ErrorCode, string> = {
   SOURCE_ENDED: 'The shared source was closed or stopped providing video. Sharing has stopped.',
   ALREADY_CAPTURING: 'A capture is already active. Stop it before starting another.',
   CANCELLED: 'Capture start was cancelled.',
-  UNAUTHORIZED_SENDER: 'Request rejected: it did not come from the ScreenFlow control window.'
+  UNAUTHORIZED_SENDER: 'Request rejected: it did not come from the ScreenFlow control window.',
+  DISPLAY_NOT_FOUND: 'The selected projection display is no longer connected. Choose another display.',
+  DISPLAY_DISCONNECTED: 'The projection display was disconnected. Local projection has stopped.',
+  PROJECTION_FAILED: 'Could not start local projection on the selected display.'
 }
 
 export function appError(code: ErrorCode, detail?: string): AppError {

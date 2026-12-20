@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import type { ShareSource } from '@shared/types'
+import type { DisplayInfo, ShareSource } from '@shared/types'
 import type { CaptureEngine } from './capture/captureEngine'
 import type { SessionManager } from './session/sessionManager'
+import { useDisplays } from './useDisplays'
 import { useSources } from './useSources'
 
 interface Props {
@@ -12,13 +13,33 @@ interface Props {
 export function App({ sessionManager, engine }: Props) {
   const snap = useSyncExternalStore(sessionManager.subscribe, sessionManager.getSnapshot)
   const sources = useSources()
+  const displays = useDisplays()
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [targetDisplayId, setTargetDisplayId] = useState<string | null>(null)
 
   const all = [...sources.screens, ...sources.windows]
   const selected = all.find((s) => s.id === selectedId) ?? null
   const active = snap.status === 'starting' || snap.status === 'sharing'
   const sharedId = active ? snap.session?.source.id : undefined
   const stream = snap.status === 'sharing' ? sessionManager.getStream() : null
+  const isFeedbackLoop =
+    snap.projectionEnabled &&
+    !!selected &&
+    selected.type === 'screen' &&
+    !!selected.displayId &&
+    selected.displayId === targetDisplayId
+
+  // Pick a default projection display (prefer secondary) when display list loads or selected display disappears.
+  useEffect(() => {
+    if (displays.length === 0) {
+      setTargetDisplayId(null)
+      return
+    }
+    if (!targetDisplayId || !displays.some((d) => d.id === targetDisplayId)) {
+      const preferred = displays.find((d) => !d.isPrimary) ?? displays[0]!
+      setTargetDisplayId(preferred.id)
+    }
+  }, [displays, targetDisplayId])
 
   // A source that ended is gone from the OS list; refresh so the UI does not offer it again.
   useEffect(() => {
@@ -34,11 +55,23 @@ export function App({ sessionManager, engine }: Props) {
     if (selected) void sessionManager.start(selected)
   }
 
+  const onToggleProjection = () => {
+    const nextEnabled = !snap.projectionEnabled
+    void sessionManager.setProjection(nextEnabled, targetDisplayId)
+  }
+
+  const onChangeDisplay = (nextDisplayId: string) => {
+    setTargetDisplayId(nextDisplayId)
+    if (snap.projectionEnabled) {
+      void sessionManager.setProjection(true, nextDisplayId)
+    }
+  }
+
   return (
     <div className="app">
       <header className="topbar">
         <h1 className="brand">ScreenFlow</h1>
-        <StatusPill status={snap.status} name={snap.session?.source.name} />
+        <StatusPill status={snap.status} name={snap.session?.source.name} projecting={snap.projectionOutput.status === 'active'} />
         <div className="topbar-actions">
           {active && (
             <button type="button" className="btn btn-danger" onClick={() => void sessionManager.stop()}>
@@ -77,6 +110,17 @@ export function App({ sessionManager, engine }: Props) {
 
           <Preview stream={stream} selected={selected} starting={snap.status === 'starting'} />
 
+          <OutputPanel
+            displays={displays}
+            targetDisplayId={targetDisplayId}
+            enabled={snap.projectionEnabled}
+            status={snap.projectionOutput.status}
+            errorMessage={snap.projectionOutput.errorMessage}
+            feedbackLoopWarning={isFeedbackLoop}
+            onToggle={onToggleProjection}
+            onSelectDisplay={onChangeDisplay}
+          />
+
           <div className="controls">
             <div className="controls-info">
               <span className="label">Selected</span>
@@ -100,9 +144,104 @@ export function App({ sessionManager, engine }: Props) {
   )
 }
 
-function StatusPill({ status, name }: { status: string; name?: string }) {
+function OutputPanel({
+  displays,
+  targetDisplayId,
+  enabled,
+  status,
+  errorMessage,
+  feedbackLoopWarning,
+  onToggle,
+  onSelectDisplay
+}: {
+  displays: DisplayInfo[]
+  targetDisplayId: string | null
+  enabled: boolean
+  status: 'disabled' | 'starting' | 'active' | 'error'
+  errorMessage?: string
+  feedbackLoopWarning: boolean
+  onToggle: () => void
+  onSelectDisplay: (id: string) => void
+}) {
+  const statusText =
+    status === 'active'
+      ? 'Projecting (Esc on display to exit)'
+      : status === 'starting'
+        ? 'Opening projection…'
+        : status === 'error'
+          ? 'Error'
+          : enabled
+            ? 'Armed (starts with sharing)'
+            : 'Off'
+
+  return (
+    <section className="output-panel" aria-label="Local Projection Output">
+      <div className="output-row">
+        <div className="output-meta">
+          <span className="output-title">Local Projection</span>
+          <span className={`output-status output-status-${status}`}>{statusText}</span>
+        </div>
+
+        <div className="output-controls">
+          <label className="sr-only" htmlFor="projection-display">
+            Target display
+          </label>
+          <select
+            id="projection-display"
+            className="select"
+            value={targetDisplayId ?? ''}
+            onChange={(e) => onSelectDisplay(e.target.value)}
+            disabled={displays.length === 0}
+          >
+            {displays.length === 0 ? (
+              <option value="">No displays detected</option>
+            ) : (
+              displays.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.label} — {d.bounds.width}×{d.bounds.height}
+                </option>
+              ))
+            )}
+          </select>
+
+          <button
+            type="button"
+            className={`btn ${enabled ? 'btn-toggle-on' : 'btn-ghost'}`}
+            aria-pressed={enabled}
+            onClick={onToggle}
+            disabled={!targetDisplayId}
+          >
+            {enabled ? 'Projection: On' : 'Projection: Off'}
+          </button>
+        </div>
+      </div>
+
+      {feedbackLoopWarning && (
+        <p className="inline-error" role="status">
+          Warning: You are capturing the same display that Local Projection is targeting. Choose a different display or an application window to avoid mirror-loop lag.
+        </p>
+      )}
+      {errorMessage && (
+        <p className="inline-error" role="alert">
+          {errorMessage}
+        </p>
+      )}
+    </section>
+  )
+}
+
+function StatusPill({ status, name, projecting }: { status: string; name?: string; projecting: boolean }) {
+  const suffix = projecting ? ' · Projecting' : ''
   const label =
-    status === 'sharing' ? `Live — ${name ?? ''}` : status === 'starting' ? 'Starting…' : status === 'stopping' ? 'Stopping…' : status === 'error' ? 'Stopped (error)' : 'Not sharing'
+    status === 'sharing'
+      ? `Live — ${name ?? ''}${suffix}`
+      : status === 'starting'
+        ? 'Starting…'
+        : status === 'stopping'
+          ? 'Stopping…'
+          : status === 'error'
+            ? 'Stopped (error)'
+            : 'Not sharing'
   return (
     <div className={`pill pill-${status}`} role="status" aria-live="polite">
       <span className="dot" aria-hidden="true" />
