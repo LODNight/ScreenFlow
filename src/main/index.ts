@@ -25,7 +25,9 @@ import { runBench } from './devBench'
 import { runSmoke } from './devSmoke'
 
 const SMOKE = process.argv.includes('--smoke') && !app.isPackaged
-const BENCH = process.argv.includes('--bench') && !app.isPackaged
+const BENCH_HEADLESS = process.argv.includes('--bench-headless') && !app.isPackaged
+const BENCH_VISUAL = process.argv.includes('--bench-visual') && !app.isPackaged
+const IS_BENCH = BENCH_HEADLESS || BENCH_VISUAL
 
 const getSources: GetSources = (options) => desktopCapturer.getSources(options)
 const gate = new DisplayMediaGate((id) => findSource(getSources, id))
@@ -79,7 +81,9 @@ function createMainWindow(): BrowserWindow {
     }
   })
 
-  win.once('ready-to-show', () => win.show())
+  win.once('ready-to-show', () => {
+    if (!BENCH_HEADLESS) win.show()
+  })
 
   // Only allow opening the authorized same-process Projection window; deny all other popups.
   win.webContents.setWindowOpenHandler(({ frameName }) => {
@@ -94,12 +98,13 @@ function createMainWindow(): BrowserWindow {
           resizable: true,
           movable: true,
           fullscreenable: false,
-          skipTaskbar: false,
+          skipTaskbar: BENCH_HEADLESS,
           title: 'ScreenFlow Projection',
           webPreferences: {
             contextIsolation: true,
             nodeIntegration: false,
-            sandbox: true
+            sandbox: true,
+            backgroundThrottling: !IS_BENCH
           }
         }
       }
@@ -118,7 +123,7 @@ function createMainWindow(): BrowserWindow {
     mainWindow = null
   })
 
-  loadRendererPage(win, SMOKE || BENCH ? 'smoke' : undefined)
+  loadRendererPage(win, SMOKE || IS_BENCH ? 'smoke' : undefined)
   return win
 }
 
@@ -208,6 +213,9 @@ app.on('child-process-gone', (_event, details) => {
 })
 
 app.whenReady().then(() => {
+  if (IS_BENCH) process.env['SCREENFLOW_BENCH'] = '1'
+  if (BENCH_HEADLESS) process.env['SCREENFLOW_BENCH_HEADLESS'] = '1'
+
   void app
     .getGPUInfo('basic')
     .then((info) => console.info('[ScreenFlow] GPU info', info))
@@ -223,7 +231,8 @@ app.whenReady().then(() => {
   registerDisplayListeners()
   mainWindow = createMainWindow()
   if (SMOKE) void runSmoke(mainWindow, projectionManager)
-  else if (BENCH) void runBench(mainWindow, projectionManager)
+  else if (BENCH_HEADLESS) void runBench(mainWindow, projectionManager, 'headless')
+  else if (BENCH_VISUAL) void runBench(mainWindow, projectionManager, 'visual')
 })
 
 app.on('window-all-closed', () => app.quit())

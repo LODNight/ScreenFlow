@@ -28,6 +28,8 @@ export class ProjectionManager {
   private closingReason: 'closed' | 'display-removed' | null = null
   private powerBlockerId: number | null = null
   private shortcutRegistered = false
+  private readonly benchMode = process.env['SCREENFLOW_BENCH'] === '1'
+  private readonly benchHeadless = process.env['SCREENFLOW_BENCH_HEADLESS'] === '1'
 
   constructor(private readonly onStateChange: (state: ProjectionWindowState) => void) {}
 
@@ -94,6 +96,11 @@ export class ProjectionManager {
 
     this.placeBorderless(childWin, target)
     // Keep Control window focused on the primary display when opening on a secondary display.
+    // In headless bench mode, keep opacity 0 so Chromium decodes video frames without appearing on the user's desktop.
+    if (this.benchHeadless) {
+      childWin.setOpacity(0)
+      childWin.setIgnoreMouseEvents(true)
+    }
     childWin.showInactive()
 
     this.startPowerBlocker()
@@ -149,7 +156,7 @@ export class ProjectionManager {
    */
   private placeBorderless(win: BrowserWindow, display: Display): void {
     const targetId = String(display.id)
-    win.setAlwaysOnTop(true, 'screen-saver')
+    win.setAlwaysOnTop(true, this.benchMode ? 'floating' : 'screen-saver')
     // Move + size twice synchronously, then re-assert once after Windows processes WM_DPICHANGED (125% <-> 300%).
     win.setBounds(display.bounds)
     win.setBounds(display.bounds)

@@ -12,7 +12,8 @@
     "lint": "oxlint --deny-warnings src",
     "test": "vitest run",
     "smoke": "electron-vite build && electron . --smoke",
-    "bench": "electron-vite build && electron . --bench"
+    "bench:headless": "electron-vite build && electron . --bench-headless",
+    "bench:visual": "electron-vite build && electron . --bench-visual"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
