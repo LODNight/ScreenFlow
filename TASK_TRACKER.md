@@ -66,3 +66,10 @@
 | M2.5-4 | Direct Stream (`DirectProjectionOutput`) + borderless `screen-saver` + `globalShortcut` (`Ctrl+Shift+F12`) + `powerSaveBlocker` + GPU crash recovery | `DONE` | Smoke verified `1920×1200` on Projection, 10× open/close = 1 `BrowserWindow` alive, 0 IPC listener leak. |
 | M2.5-5 | Seamless source switching (no `<video>` unmount, latest-wins `A→B→C` race test) + `PROJECTING` badge + 50× stress loop | `DONE` | 41/41 Vitest tests (incl. `A→B→C` race & GPU crash), 50× start/stop = 0 live tracks. |
 | M2.5-6 | Human real-screen verification (sharpness, borderless Alt+Tab/taskbar, GameMaker, 2-display switching) | `TODO` | App launched (`electron-vite preview`); awaiting user confirmation before merging `wip/m2-projection` → `main`. |
+
+### M2.5 Parts A–E Completed on `wip/m2-projection` (Pending Acceptance Gate — NOT merged to `main`)
+- **Part A (`567ddd6`):** Split 3 test tiers (`npm test`, `bench:headless`, `bench:visual`), kill switch (`Ctrl+C`/keypress), 10s timeouts, `SCREENFLOW_BENCH=1` (`floating`), `SCREENFLOW_BENCH_DISPLAY_ID`.
+- **Part B (`f97c6b7`):** Unthrottled 60fps 30s sustained check (`backgroundThrottling=false`): `1977` received vs `1800` expected at `3324×1912`, `median 18.1 ms`, `p95 24.5 ms`, `0` dropped (`PASS`).
+- **Part C (`e79b2fa`):** Proved `+2×+1 px` on `Display 1 @ 125%` is `WS_THICKFRAME` on outer `getBounds()` while `getContentBounds()` is exact `0 px` in both directions (`1536×960` & `1280×720`); removed `setTimeout` re-assert hack.
+- **Part D (`b487a5a`):** Instrumented 4 switch phases and eliminated second `getSources()` in `DisplayMediaGate` (single-operation reuse, no time-based cache): Window switch `1163.3 ms → 435.7 ms` (-62.5%), Screen switch `2193.3 ms → 1679.3 ms` (-23.4%).
+- **Part E:** Consolidated report v2.4 (first-frame `videoWidth × videoHeight` verified `1920×1200` and `3840×2160`; discarded unverified Loopback numbers).
