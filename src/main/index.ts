@@ -21,9 +21,11 @@ import { findSource, listShareSources, type GetSources } from './sources/sourceM
 import { DisplayMediaGate } from './capture/displayMediaGate'
 import { normalizeDisplays } from './projection/displayManager'
 import { PROJECTION_FRAME_NAME, ProjectionManager } from './projection/projectionManager'
+import { runBench } from './devBench'
 import { runSmoke } from './devSmoke'
 
 const SMOKE = process.argv.includes('--smoke') && !app.isPackaged
+const BENCH = process.argv.includes('--bench') && !app.isPackaged
 
 const getSources: GetSources = (options) => desktopCapturer.getSources(options)
 const gate = new DisplayMediaGate((id) => findSource(getSources, id))
@@ -116,7 +118,7 @@ function createMainWindow(): BrowserWindow {
     mainWindow = null
   })
 
-  loadRendererPage(win, SMOKE ? 'smoke' : undefined)
+  loadRendererPage(win, SMOKE || BENCH ? 'smoke' : undefined)
   return win
 }
 
@@ -221,6 +223,7 @@ app.whenReady().then(() => {
   registerDisplayListeners()
   mainWindow = createMainWindow()
   if (SMOKE) void runSmoke(mainWindow, projectionManager)
+  else if (BENCH) void runBench(mainWindow, projectionManager)
 })
 
 app.on('window-all-closed', () => app.quit())

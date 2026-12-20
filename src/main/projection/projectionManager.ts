@@ -148,10 +148,16 @@ export class ProjectionManager {
    * triggering Windows OS fullscreen enter/leave animations.
    */
   private placeBorderless(win: BrowserWindow, display: Display): void {
+    const targetId = String(display.id)
     win.setAlwaysOnTop(true, 'screen-saver')
-    // Two setBounds calls handle Windows mixed-DPI (e.g. 125% <-> 300%) accurately.
+    // Move + size twice synchronously, then re-assert once after Windows processes WM_DPICHANGED (125% <-> 300%).
     win.setBounds(display.bounds)
     win.setBounds(display.bounds)
+    setTimeout(() => {
+      if (!win.isDestroyed() && this.activeDisplayId === targetId) {
+        win.setBounds(display.bounds)
+      }
+    }, 40)
   }
 
   private startPowerBlocker(): void {

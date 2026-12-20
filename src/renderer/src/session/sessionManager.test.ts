@@ -276,6 +276,19 @@ describe('SessionManager', () => {
     expect(engine.liveTrackCount()).toBe(1)
   })
 
+  it('retrying the same source after a failure surfaces real errors and does not swallow them', async () => {
+    const { manager, media } = setup({ ok: true }, true)
+    media.fail(Object.assign(new Error('denied'), { name: 'NotAllowedError' }))
+    await manager.start(chrome)
+    expect(manager.getSnapshot().status).toBe('error')
+    expect(manager.getSnapshot().error?.code).toBe('PERMISSION_DENIED')
+
+    // User clicks the exact same source again; error must still surface (not swallowed by desiredSource check).
+    await manager.start(chrome)
+    expect(manager.getSnapshot().status).toBe('error')
+    expect(manager.getSnapshot().error?.code).toBe('PERMISSION_DENIED')
+  })
+
   it('handleGpuCrash stops capture and preserves lastSource for one-click restore', async () => {
     const { manager, media } = setup({ ok: true }, true)
     await manager.start(chrome)

@@ -85,6 +85,11 @@ export class DirectProjectionOutput implements ProjectionOutputPort {
     await this.attachStream(stream)
   }
 
+  /** Exposed for dev-only quantitative benchmark (`npm run bench`). */
+  getVideoElement(): HTMLVideoElement | null {
+    return this.video && this.child && !this.child.closed ? this.video : null
+  }
+
   getPlaybackStats(): ProjectionPlaybackStats | null {
     const v = this.video
     if (!v || !this.child || this.child.closed) return null
