@@ -73,3 +73,5 @@
 - **Part C (`e79b2fa`):** Proved `+2×+1 px` on `Display 1 @ 125%` is `WS_THICKFRAME` on outer `getBounds()` while `getContentBounds()` is exact `0 px` in both directions (`1536×960` & `1280×720`); removed `setTimeout` re-assert hack.
 - **Part D (`b487a5a`):** Instrumented 4 switch phases and eliminated second `getSources()` in `DisplayMediaGate` (single-operation reuse, no time-based cache): Window switch `1163.3 ms → 435.7 ms` (-62.5%), Screen switch `2193.3 ms → 1679.3 ms` (-23.4%).
 - **Part E:** Consolidated report v2.4 (first-frame `videoWidth × videoHeight` verified `1920×1200` and `3840×2160`; discarded unverified Loopback numbers).
+- **Tier 3 `npm run bench:visual` (user-run, 2026-12-20):** **PASS** — `Display 1 (1920×1200 @ 125%) ↔ Beyond TV (3840×2160 @ 300%)`: `exactBoundsCount: 10/10`, `mismatches: []`, `medianMs: 72.9` (includes 60ms settle sleep), `p95Ms: 77.6`.
+
