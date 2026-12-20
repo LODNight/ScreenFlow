@@ -50,23 +50,28 @@ export function makeBridge(result: PrepareCaptureResult = { ok: true }) {
 
 export function makeDisplayMedia() {
   const created: FakeStream[] = []
-  let pending: Array<(s: FakeStream) => void> = []
+  let pending: Array<{ resolve: (s: FakeStream) => void; reject: (e: Error) => void }> = []
   let deferred = false
   let failWith: Error | null = null
   const fn = async (): Promise<MediaStream> => {
     if (failWith) throw failWith
     const stream = new FakeStream()
     created.push(stream)
-    if (deferred) await new Promise<FakeStream>((resolve) => pending.push(resolve))
+    if (deferred) {
+      await new Promise<FakeStream>((resolve, reject) => pending.push({ resolve, reject }))
+    }
     return stream as unknown as MediaStream
   }
   return {
     fn,
     created,
-    defer: () => (deferred = true),
+    defer: (on = true) => (deferred = on),
     release: () => {
-      for (const r of pending.splice(0)) r(undefined as unknown as FakeStream)
+      for (const p of pending.splice(0)) p.resolve(undefined as unknown as FakeStream)
     },
-    fail: (e: Error) => (failWith = e)
+    rejectPending: (e: Error) => {
+      for (const p of pending.splice(0)) p.reject(e)
+    },
+    fail: (e: Error | null) => (failWith = e)
   }
 }

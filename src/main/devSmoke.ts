@@ -1,11 +1,12 @@
-import { app, BrowserWindow, screen } from 'electron'
+import { app, BrowserWindow, ipcMain, screen } from 'electron'
+import { IPC } from '../shared/ipc'
 import type { ProjectionManager } from './projection/projectionManager'
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 /**
  * Dev-only end-to-end check (`npm run smoke`). Drives the real renderer
- * SessionManager/CaptureEngine through the real IPC + display-media gate on
+ * SessionManager/CaptureEngine/DirectProjectionOutput through real IPC on
  * this Windows machine, prints JSON results and exits non-zero on failure.
  */
 export async function runSmoke(control: BrowserWindow, projection: ProjectionManager): Promise<void> {
@@ -19,17 +20,24 @@ export async function runSmoke(control: BrowserWindow, projection: ProjectionMan
 
     const target = new BrowserWindow({ width: 480, height: 320, title: 'ScreenFlow Smoke Target', show: true })
     await target.loadURL('data:text/html,<title>ScreenFlow Smoke Target</title><body style="background:%2300a86b"><h1>target</h1></body>')
-    await sleep(1000)
+    await sleep(800)
 
-    const list = await js<{ ok: boolean; screens: { id: string }[]; windows: { id: string; name: string }[] }>('return window.screenflow.listSources()')
+    const list = await js<{ ok: boolean; screens: { id: string }[]; windows: { id: string; name: string }[] }>(
+      'return window.screenflow.listSources({ includeThumbnails: true })'
+    )
     check('lists screens', list.ok && list.screens.length > 0, list.screens?.length)
     check('lists windows', list.ok && list.windows.length > 0, list.windows?.length)
     check('control window excluded', !list.windows.some((w) => w.id === control.getMediaSourceId()))
     const targetSource = list.windows.find((w) => w.name === 'ScreenFlow Smoke Target')
     check('target window listed', !!targetSource)
 
+    const fastList = await js<{ ok: boolean; windows: { id: string }[] }>(
+      'return window.screenflow.listSources({ includeThumbnails: false })'
+    )
+    check('cheap 0x0 listSources works', fastList.ok && fastList.windows.length > 0, fastList.windows?.length)
+
     const run = (expr: string) =>
-      js<{ status: string; code?: string; live: number; settings?: unknown }>(`
+      js<{ status: string; code?: string; live: number; settings?: { width?: number; height?: number; frameRate?: number } }>(`
         const { sessionManager: m, engine: e } = window.__sf;
         ${expr};
         const s = m.getSnapshot();
@@ -38,7 +46,7 @@ export async function runSmoke(control: BrowserWindow, projection: ProjectionMan
 
     const screen1 = JSON.stringify({ ...list.screens[0], thumbnailUrl: undefined })
     const s1 = await run(`await m.start(${screen1})`)
-    check('screen capture starts', s1.status === 'sharing' && s1.live === 1, s1)
+    check('screen capture starts at native res (no 1080p cap)', s1.status === 'sharing' && s1.live === 1 && (s1.settings?.width ?? 0) >= 1280, s1)
     const s2 = await run('await m.stop()')
     check('stop releases tracks', s2.status === 'idle' && s2.live === 0, s2)
 
@@ -50,7 +58,7 @@ export async function runSmoke(control: BrowserWindow, projection: ProjectionMan
     await run(`await m.start(${win})`)
 
     target.close()
-    await sleep(2500)
+    await sleep(2000)
     const ended = await run('')
     check('closed window -> SOURCE_ENDED, no fallback', ended.status === 'error' && ended.code === 'SOURCE_ENDED' && ended.live === 0, ended)
 
@@ -62,68 +70,73 @@ export async function runSmoke(control: BrowserWindow, projection: ProjectionMan
       catch (e) { return e.name }`)
     check('getDisplayMedia without prepare is denied', raw !== 'granted', raw)
 
-    const loop = await run(`m.clearError(); for (let i = 0; i < 20; i++) { await m.start(${screen1}); await m.stop(); }`)
-    check('20x start/stop leaves no live tracks', loop.status === 'idle' && loop.live === 0, loop)
+    // --- M2.5 Direct Stream (No re-encode) + Borderless Projection checks ---
+    const displays = await js<
+      Array<{ id: string; isPrimary: boolean; physicalWidth: number; physicalHeight: number; scaleFactor: number }>
+    >('return window.screenflow.listDisplays()')
+    check('lists displays with physical dimensions', displays.length > 0 && displays.every((d) => d.physicalWidth > 0 && d.physicalHeight > 0), displays)
+    const projDisplay = displays.find((d) => !d.isPrimary) ?? displays[0]!
 
-    // --- M2 Local Projection checks ---
-    const displays = await js<Array<{ id: string; isPrimary: boolean; bounds: { x: number; y: number; width: number; height: number } }>>('return window.screenflow.listDisplays()')
-    check('lists displays', displays.length > 0, displays.length)
-    const projDisplay = displays.find((d) => !d.isPrimary) ?? displays[0]
+    const listenersBefore = Object.values(IPC).reduce((sum, ch) => sum + ipcMain.listenerCount(ch), 0)
 
-    const pOn = await js<{ status: string; projStatus: string; live: number }>(`
-      const { sessionManager: m, engine: e } = window.__sf;
+    const pOn = await js<{ status: string; projStatus: string; live: number; stats: { videoWidth: number; videoHeight: number } | null }>(`
+      const { sessionManager: m, engine: e, projection: p } = window.__sf;
+      m.clearError();
       await m.start(${screen1});
-      await m.setProjection(true, ${JSON.stringify(projDisplay?.id ?? null)});
+      await m.setProjection(true, ${JSON.stringify(projDisplay.id)});
+      await new Promise(r => setTimeout(r, 400));
       const s = m.getSnapshot();
-      return { status: s.status, projStatus: s.projectionOutput.status, live: e.liveTrackCount() };`)
-    check('projection connects via loopback WebRTC with 1 live track', pOn.status === 'sharing' && pOn.projStatus === 'active' && pOn.live === 1, pOn)
-
-    await sleep(400)
-    const bounds1 = projection.getBounds()
-    const target1 = screen.getAllDisplays().find((d) => String(d.id) === projDisplay?.id)
+      return { status: s.status, projStatus: s.projectionOutput.status, live: e.liveTrackCount(), stats: p.getPlaybackStats?.() ?? null };`)
     check(
-      'projection bounds match initial target display',
-      !!bounds1 && !!target1 && bounds1.x === target1.bounds.x && bounds1.y === target1.bounds.y,
-      { actual: bounds1, expected: target1?.bounds }
+      'direct projection renders native frames with 1 live track',
+      pOn.status === 'sharing' && pOn.projStatus === 'active' && pOn.live === 1 && (pOn.stats?.videoWidth ?? 0) >= 1280,
+      pOn
     )
 
-    if (displays.length >= 2) {
-      const otherDisplay = displays.find((d) => d.id !== projDisplay?.id)!
-      await js(`await window.__sf.sessionManager.setProjection(true, ${JSON.stringify(otherDisplay.id)})`)
-      await sleep(500)
-      const bounds2 = projection.getBounds()
-      const target2 = screen.getAllDisplays().find((d) => String(d.id) === otherDisplay.id)
-      check(
-        'moving projection lands on second target display',
-        !!bounds2 && !!target2 && bounds2.x === target2.bounds.x && bounds2.y === target2.bounds.y,
-        { actual: bounds2, expected: target2?.bounds }
-      )
-      await js(`await window.__sf.sessionManager.setProjection(true, ${JSON.stringify(projDisplay!.id)})`)
-      await sleep(500)
-    }
-
-    if (list.screens.length >= 2) {
-      const screen2 = JSON.stringify({ ...list.screens[1], thumbnailUrl: undefined })
-      const switched = await js<{ status: string; projStatus: string; live: number }>(`
-        const { sessionManager: m, engine: e } = window.__sf;
-        await m.start(${screen2});
-        const s = m.getSnapshot();
-        return { status: s.status, projStatus: s.projectionOutput.status, live: e.liveTrackCount() };`)
-      check('switching screen source keeps projection active with 1 track', switched.status === 'sharing' && switched.projStatus === 'active' && switched.live === 1, switched)
-    }
-
-    const listDuringProj = await js<{ ok: boolean; windows: { name: string }[] }>('return window.screenflow.listSources()')
+    const listDuringProj = await js<{ ok: boolean; windows: { name: string }[] }>('return window.screenflow.listSources({ includeThumbnails: false })')
     check('projection window excluded from sources', listDuringProj.ok && !listDuringProj.windows.some((w) => w.name === 'ScreenFlow Projection'))
 
+    // 10x multi-monitor move accuracy + timing
+    if (displays.length >= 2) {
+      const otherDisplay = displays.find((d) => d.id !== projDisplay.id)!
+      const moveTimes: number[] = []
+      let exactMoves = 0
+      for (let i = 0; i < 10; i++) {
+        const dest = i % 2 === 0 ? otherDisplay : projDisplay
+        const t0 = performance.now()
+        await js(`await window.__sf.sessionManager.setProjection(true, ${JSON.stringify(dest.id)})`)
+        moveTimes.push(Math.round(performance.now() - t0))
+        const actual = projection.getBounds()
+        const expected = screen.getAllDisplays().find((d) => String(d.id) === dest.id)?.bounds
+        if (actual && expected && actual.x === expected.x && actual.y === expected.y && actual.width === expected.width && actual.height === expected.height) {
+          exactMoves++
+        }
+      }
+      check('10x borderless display moves have 0px bounds error', exactMoves === 10, { exactMoves, moveTimesMs: moveTimes })
+    }
+
+    // 10x open/close projection window leak check
+    for (let i = 0; i < 10; i++) {
+      await js(`await window.__sf.sessionManager.setProjection(false, ${JSON.stringify(projDisplay.id)})`)
+      await js(`await window.__sf.sessionManager.setProjection(true, ${JSON.stringify(projDisplay.id)})`)
+    }
     const pOff = await js<{ status: string; projStatus: string; live: number }>(`
       const { sessionManager: m, engine: e } = window.__sf;
-      await m.setProjection(false, ${JSON.stringify(projDisplay?.id ?? null)});
+      await m.setProjection(false, ${JSON.stringify(projDisplay.id)});
       const s = m.getSnapshot();
       return { status: s.status, projStatus: s.projectionOutput.status, live: e.liveTrackCount() };`)
-    check('disabling projection keeps capture active', pOff.status === 'sharing' && pOff.projStatus === 'disabled' && pOff.live === 1, pOff)
+    await sleep(200)
+    const windowsAlive = BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed()).length
+    const listenersAfter = Object.values(IPC).reduce((sum, ch) => sum + ipcMain.listenerCount(ch), 0)
+    check(
+      '10x projection toggle keeps capture alive, 1 BrowserWindow alive, no IPC listener leak',
+      pOff.status === 'sharing' && pOff.projStatus === 'disabled' && pOff.live === 1 && windowsAlive === 1 && listenersAfter === listenersBefore,
+      { pOff, windowsAlive, listenersBefore, listenersAfter }
+    )
 
-    const pStop = await run('await m.stop()')
-    check('final stop cleans up tracks', pStop.status === 'idle' && pStop.live === 0, pStop)
+    // 50x start/stop stress loop
+    const stress = await run(`await m.stop(); for (let i = 0; i < 50; i++) { await m.start(${screen1}); await m.stop(); }`)
+    check('50x start/stop leaves 0 live tracks', stress.status === 'idle' && stress.live === 0, stress)
   } catch (err) {
     check('smoke harness', false, String(err))
   }

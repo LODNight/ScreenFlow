@@ -67,20 +67,27 @@ export class CaptureEngine {
       throw new CaptureError('NO_VIDEO_TRACK')
     }
 
+    // Favor sharp text/slides over smooth motion under heavy 4K load.
+    if ('contentHint' in track) track.contentHint = 'detail'
+
     if (typeof track.applyConstraints === 'function') {
-      const fps = options.frameRate ?? DEFAULT_CAPTURE_OPTIONS.frameRate
-      await track
-        .applyConstraints({
-          width: { max: options.width ?? DEFAULT_CAPTURE_OPTIONS.width },
-          height: { max: options.height ?? DEFAULT_CAPTURE_OPTIONS.height },
-          frameRate: { ideal: fps, max: fps }
-        })
-        .catch(() => undefined)
+      const constraints: MediaTrackConstraints = {}
+      if (options.width) constraints.width = { max: options.width }
+      if (options.height) constraints.height = { max: options.height }
+      if (options.frameRate) constraints.frameRate = { ideal: options.frameRate, max: options.frameRate }
+      if (Object.keys(constraints).length > 0) {
+        await track.applyConstraints(constraints).catch(() => undefined)
+      }
     }
 
     track.addEventListener('ended', () => this.handleTrackEnded(stream), { once: true })
     this.stream = stream
     return stream
+  }
+
+  /** Cancels any in-flight start() without touching an already-active stream. */
+  cancelPendingStart(): void {
+    if (!this.stream) this.generation++
   }
 
   /** Idempotent. Also cancels a start() that is still in flight. */

@@ -51,3 +51,18 @@
 | M2-5 | Wire independent Projection toggle & target display selector into `SessionManager` & Control UI | `DONE` | 6 new M2 unit tests in `sessionManager.test.ts`; toggling/failing projection never stops capture. |
 | M2-6 | Run typecheck, Vitest (35/35), build, and M1+M2 Electron smoke (17/17) | `DONE` | `typecheck=0`, `35/35` unit tests, `17/17` real Electron smoke on 2 displays. |
 | M2-7 | Manual multi-monitor verification (human) | `DONE` | User verified on 2026-12-20 after mixed-DPI fullscreen fix, loopback bitrate tuning, and `video: true` + `applyConstraints` fix (`20/20` smoke checks). |
+
+
+---
+
+## M2.5 — M2 Hardening (on `wip/m2-projection`) — `IN_REVIEW`
+
+| ID | Task | Status | Evidence / Notes |
+| :--- | :--- | :--- | :--- |
+| M2.5-0 | `.gitattributes`, `wip/m2-projection` branch, `oxlint` (ADR-007), GitHub Actions CI | `DONE` | Commit `26f7a86` pushed; `oxlint --deny-warnings` = 0 warnings/errors. |
+| M2.5-1 | Spike Direct Stream (`file://`, `sandbox: true`) | `DONE` | PASS: `samePid=true`, `docOk=true`, `SSIM=1.000` vs track frame, 60fps `0` dropped, 0 leaks. |
+| M2.5-2 | Native Resolution (`resizeMode: none`, 60fps, `contentHint='detail'`) + Physical DPI labels | `DONE` | Smoke verified `1920×1200 @ 60fps` (no 1080p cap); `displayManager.test.ts` verifies `1920×1200` & `3840×2160`. |
+| M2.5-3 | GameMaker / GPU 2-layer `SourceManager` (`0×0` + thumbnail merge, HWND prefix match, 4s poll paused on hover) | `DONE` | 4 unit tests in `sourceManager.test.ts`; cheap `0×0` poll verified in smoke. |
+| M2.5-4 | Direct Stream (`DirectProjectionOutput`) + borderless `screen-saver` + `globalShortcut` (`Ctrl+Shift+F12`) + `powerSaveBlocker` + GPU crash recovery | `DONE` | Smoke verified `1920×1200` on Projection, 10× open/close = 1 `BrowserWindow` alive, 0 IPC listener leak. |
+| M2.5-5 | Seamless source switching (no `<video>` unmount, latest-wins `A→B→C` race test) + `PROJECTING` badge + 50× stress loop | `DONE` | 41/41 Vitest tests (incl. `A→B→C` race & GPU crash), 50× start/stop = 0 live tracks. |
+| M2.5-6 | Human real-screen verification (sharpness, borderless Alt+Tab/taskbar, GameMaker, 2-display switching) | `TODO` | App launched (`electron-vite preview`); awaiting user confirmation before merging `wip/m2-projection` → `main`. |

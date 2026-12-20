@@ -43,6 +43,8 @@ export interface DisplayInfo {
   id: string
   label: string
   bounds: DisplayBounds
+  physicalWidth: number
+  physicalHeight: number
   scaleFactor: number
   isPrimary: boolean
 }
@@ -53,9 +55,8 @@ export interface CaptureOptions {
   frameRate?: number
 }
 
-// Conservative default profile (spec §8): measure before raising.
-export const DEFAULT_CAPTURE_OPTIONS: Required<CaptureOptions> = {
-  width: 1920,
-  height: 1080,
-  frameRate: 30
+// Native resolution by default for local projection (avoids 1080p downscale on 16:10 / 4K displays).
+// Explicit width/height caps can still be passed per-caller (e.g. LAN streaming in M3).
+export const DEFAULT_CAPTURE_OPTIONS: CaptureOptions = {
+  frameRate: 60
 }

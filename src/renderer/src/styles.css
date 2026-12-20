@@ -298,6 +298,18 @@ button {
   color: #fff;
 }
 
+.proj-tag {
+  position: absolute;
+  bottom: 4px;
+  right: 4px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: #2f8f57;
+  font-size: 10px;
+  font-weight: 700;
+  color: #fff;
+}
+
 .card-name {
   display: flex;
   align-items: center;
@@ -340,7 +352,14 @@ button {
   background: rgb(245 165 36 / 0.1);
 }
 
+.banner-actions {
+  display: flex;
+  gap: 8px;
+  flex: none;
+}
+
 .preview {
+  position: relative;
   display: grid;
   flex: 1;
   place-items: center;
@@ -349,6 +368,18 @@ button {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: #000;
+}
+
+.switching-badge {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgb(17 19 21 / 0.85);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--text);
 }
 
 .preview video,

@@ -18,6 +18,8 @@ export function normalizeDisplays(displays: readonly RawDisplay[], primaryId: nu
       id: String(d.id),
       label: isPrimary ? `${baseName} (Primary)` : baseName,
       bounds: { x: d.bounds.x, y: d.bounds.y, width: d.bounds.width, height: d.bounds.height },
+      physicalWidth: Math.round(d.bounds.width * d.scaleFactor),
+      physicalHeight: Math.round(d.bounds.height * d.scaleFactor),
       scaleFactor: d.scaleFactor,
       isPrimary
     }

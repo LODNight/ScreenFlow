@@ -2,16 +2,14 @@ import { contextBridge, ipcRenderer } from 'electron'
 import {
   IPC,
   isValidDisplayId,
-  isValidProjectionSignal,
   isValidSourceId,
-  type ProjectionSignal,
   type ProjectionWindowState,
   type ScreenFlowApi
 } from '../shared/ipc'
 import type { DisplayInfo } from '../shared/types'
 
 const api: ScreenFlowApi = {
-  listSources: () => ipcRenderer.invoke(IPC.listSources),
+  listSources: (options) => ipcRenderer.invoke(IPC.listSources, { includeThumbnails: options?.includeThumbnails !== false }),
   prepareCapture: async (sourceId) => {
     if (!isValidSourceId(sourceId)) return { ok: false, code: 'INVALID_SOURCE_ID' }
     return ipcRenderer.invoke(IPC.prepareCapture, sourceId)
@@ -33,14 +31,10 @@ const api: ScreenFlowApi = {
     ipcRenderer.on(IPC.projectionState, listener)
     return () => ipcRenderer.removeListener(IPC.projectionState, listener)
   },
-  sendProjectionSignal: async (signal) => {
-    if (!isValidProjectionSignal(signal)) return
-    await ipcRenderer.invoke(IPC.projectionSignal, signal)
-  },
-  onProjectionSignal: (cb) => {
-    const listener = (_event: Electron.IpcRendererEvent, signal: ProjectionSignal) => cb(signal)
-    ipcRenderer.on(IPC.projectionSignal, listener)
-    return () => ipcRenderer.removeListener(IPC.projectionSignal, listener)
+  onGpuCrashed: (cb) => {
+    const listener = (_event: Electron.IpcRendererEvent, reason: string) => cb(reason)
+    ipcRenderer.on(IPC.gpuCrashed, listener)
+    return () => ipcRenderer.removeListener(IPC.gpuCrashed, listener)
   }
 }
 

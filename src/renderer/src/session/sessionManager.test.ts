@@ -3,7 +3,7 @@ import { CaptureError } from '@shared/errors'
 import type { ShareSource } from '@shared/types'
 import { CaptureEngine } from '../capture/captureEngine'
 import { makeBridge, makeDisplayMedia } from '../capture/testFakes'
-import type { ProjectionClosedEvent, ProjectionOutputPort } from '../projection/projectionOutput'
+import type { ProjectionClosedEvent, ProjectionOutputPort } from '../projection/directProjectionOutput'
 import { SessionManager } from './sessionManager'
 
 const chrome: ShareSource = { id: 'window:1:0', type: 'window', name: 'Docs - Google Chrome' }
@@ -223,5 +223,67 @@ describe('SessionManager', () => {
     expect(snap.status).toBe('sharing')
     expect(snap.projectionOutput.status).toBe('error')
     expect(snap.projectionOutput.errorMessage).toMatch(/display/i)
+  })
+
+  it('latest-wins A -> B -> C stops B late-arriving tracks and shares C cleanly', async () => {
+    const vscode: ShareSource = { id: 'window:3:0', type: 'window', name: 'App.tsx - VS Code' }
+    const { manager, engine, media } = setup({ ok: true }, true)
+
+    await manager.start(chrome) // A is live
+    expect(media.created).toHaveLength(1)
+
+    // Defer B's getDisplayMedia so C arrives while B is still in flight
+    media.defer(true)
+    const pB = manager.start(notepad)
+    await Promise.resolve()
+    await Promise.resolve()
+
+    const pC = manager.start(vscode)
+    // Allow C to resolve immediately while B resolves late
+    media.defer(false)
+    media.release()
+    await Promise.all([pB, pC])
+
+    const snap = manager.getSnapshot()
+    expect(snap.status).toBe('sharing')
+    expect(snap.session?.source.id).toBe(vscode.id)
+    expect(engine.liveTrackCount()).toBe(1)
+    // A and B's tracks must all be ended; only C's track stays live.
+    const liveStreams = media.created.filter((s) => s.tracks.some((t) => t.readyState === 'live'))
+    expect(liveStreams).toHaveLength(1)
+  })
+
+  it('latest-wins A -> B -> C ignores B rejection (permission/missing) so C starts cleanly without error state', async () => {
+    const vscode: ShareSource = { id: 'window:3:0', type: 'window', name: 'App.tsx - VS Code' }
+    const { manager, engine, media } = setup({ ok: true }, true)
+
+    await manager.start(chrome) // A is live
+    media.defer(true)
+    const pB = manager.start(notepad)
+    await Promise.resolve()
+    await Promise.resolve()
+
+    const pC = manager.start(vscode)
+    // Reject B while C is queued to run next (C succeeds)
+    media.defer(false)
+    media.rejectPending(Object.assign(new Error('denied'), { name: 'NotAllowedError' }))
+    await Promise.all([pB, pC])
+
+    const snap = manager.getSnapshot()
+    expect(snap.status).toBe('sharing')
+    expect(snap.error).toBeNull()
+    expect(snap.session?.source.id).toBe(vscode.id)
+    expect(engine.liveTrackCount()).toBe(1)
+  })
+
+  it('handleGpuCrash stops capture and preserves lastSource for one-click restore', async () => {
+    const { manager, media } = setup({ ok: true }, true)
+    await manager.start(chrome)
+    manager.handleGpuCrash('crashed')
+    const snap = manager.getSnapshot()
+    expect(snap.status).toBe('error')
+    expect(snap.lastSource?.id).toBe(chrome.id)
+    expect(snap.error?.message).toMatch(/GPU process/i)
+    expect(media.created[0]!.tracks[0]!.readyState).toBe('ended')
   })
 })

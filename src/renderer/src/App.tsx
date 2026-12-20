@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { DisplayInfo, ShareSource } from '@shared/types'
 import type { CaptureEngine } from './capture/captureEngine'
+import type { ProjectionOutputPort } from './projection/directProjectionOutput'
 import type { SessionManager } from './session/sessionManager'
 import { useDisplays } from './useDisplays'
 import { useSources } from './useSources'
@@ -8,11 +9,13 @@ import { useSources } from './useSources'
 interface Props {
   sessionManager: SessionManager
   engine: CaptureEngine
+  projection: ProjectionOutputPort
 }
 
-export function App({ sessionManager, engine }: Props) {
+export function App({ sessionManager, engine, projection }: Props) {
   const snap = useSyncExternalStore(sessionManager.subscribe, sessionManager.getSnapshot)
-  const sources = useSources()
+  const [pickerHovered, setPickerHovered] = useState(false)
+  const sources = useSources(pickerHovered)
   const displays = useDisplays()
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [chosenDisplayId, setTargetDisplayId] = useState<string | null>(null)
@@ -76,7 +79,12 @@ export function App({ sessionManager, engine }: Props) {
       </header>
 
       <div className="layout">
-        <aside className="sources" aria-label="Sources">
+        <aside
+          className="sources"
+          aria-label="Sources"
+          onMouseEnter={() => setPickerHovered(true)}
+          onMouseLeave={() => setPickerHovered(false)}
+        >
           <div className="sources-head">
             <h2>Sources</h2>
             <button type="button" className="btn btn-ghost" onClick={sources.refresh} disabled={sources.loading}>
@@ -88,7 +96,14 @@ export function App({ sessionManager, engine }: Props) {
               {sources.error.message}
             </p>
           )}
-          <SourceGroup title="Screens" items={sources.screens} selectedId={selectedId} sharedId={sharedId} onSelect={onSelect} />
+          <SourceGroup
+            title="Screens"
+            items={sources.screens}
+            selectedId={selectedId}
+            sharedId={sharedId}
+            projectionDisplayId={snap.projectionEnabled ? targetDisplayId : null}
+            onSelect={onSelect}
+          />
           <SourceGroup title="Windows" items={sources.windows} selectedId={selectedId} sharedId={sharedId} onSelect={onSelect} />
         </aside>
 
@@ -96,13 +111,20 @@ export function App({ sessionManager, engine }: Props) {
           {snap.error && (
             <div className="banner" role="alert">
               <span>{snap.error.message}</span>
-              <button type="button" className="btn btn-ghost" onClick={() => sessionManager.clearError()}>
-                Dismiss
-              </button>
+              <div className="banner-actions">
+                {snap.lastSource && (
+                  <button type="button" className="btn btn-primary" onClick={() => void sessionManager.start(snap.lastSource!)}>
+                    Restore Sharing
+                  </button>
+                )}
+                <button type="button" className="btn btn-ghost" onClick={() => sessionManager.clearError()}>
+                  Dismiss
+                </button>
+              </div>
             </div>
           )}
 
-          <Preview stream={stream} selected={selected} starting={snap.status === 'starting'} />
+          <Preview stream={stream} selected={selected} starting={snap.status === 'starting'} switching={snap.switching} />
 
           <OutputPanel
             displays={displays}
@@ -110,6 +132,7 @@ export function App({ sessionManager, engine }: Props) {
             enabled={snap.projectionEnabled}
             status={snap.projectionOutput.status}
             errorMessage={snap.projectionOutput.errorMessage}
+            shortcutWarning={snap.shortcutWarning}
             feedbackLoopWarning={isFeedbackLoop}
             onToggle={onToggleProjection}
             onSelectDisplay={onChangeDisplay}
@@ -131,7 +154,7 @@ export function App({ sessionManager, engine }: Props) {
             )}
           </div>
 
-          <Diagnostics stream={stream} liveTracks={engine.liveTrackCount()} />
+          <Diagnostics stream={stream} liveTracks={engine.liveTrackCount()} projection={projection} projecting={snap.projectionOutput.status === 'active'} />
         </main>
       </div>
     </div>
@@ -144,6 +167,7 @@ function OutputPanel({
   enabled,
   status,
   errorMessage,
+  shortcutWarning,
   feedbackLoopWarning,
   onToggle,
   onSelectDisplay
@@ -153,13 +177,14 @@ function OutputPanel({
   enabled: boolean
   status: 'disabled' | 'starting' | 'active' | 'error'
   errorMessage?: string
+  shortcutWarning: string | null
   feedbackLoopWarning: boolean
   onToggle: () => void
   onSelectDisplay: (id: string) => void
 }) {
   const statusText =
     status === 'active'
-      ? 'Projecting (Esc on display to exit)'
+      ? 'Projecting (Esc or Ctrl+Shift+F12 to exit)'
       : status === 'starting'
         ? 'Opening projection…'
         : status === 'error'
@@ -192,7 +217,7 @@ function OutputPanel({
             ) : (
               displays.map((d) => (
                 <option key={d.id} value={d.id}>
-                  {d.label} — {d.bounds.width}×{d.bounds.height}
+                  {d.label} — {d.physicalWidth}×{d.physicalHeight} @ {Math.round(d.scaleFactor * 100)}%
                 </option>
               ))
             )}
@@ -213,6 +238,11 @@ function OutputPanel({
       {feedbackLoopWarning && (
         <p className="inline-error" role="status">
           Warning: You are capturing the same display that Local Projection is targeting. Choose a different display or an application window to avoid mirror-loop lag.
+        </p>
+      )}
+      {shortcutWarning && (
+        <p className="inline-error" role="status">
+          {shortcutWarning}
         </p>
       )}
       {errorMessage && (
@@ -249,10 +279,11 @@ interface GroupProps {
   items: ShareSource[]
   selectedId: string | null
   sharedId?: string
+  projectionDisplayId?: string | null
   onSelect: (s: ShareSource) => void
 }
 
-function SourceGroup({ title, items, selectedId, sharedId, onSelect }: GroupProps) {
+function SourceGroup({ title, items, selectedId, sharedId, projectionDisplayId, onSelect }: GroupProps) {
   return (
     <section className="group">
       <h3>
@@ -262,48 +293,66 @@ function SourceGroup({ title, items, selectedId, sharedId, onSelect }: GroupProp
         <p className="empty">No {title.toLowerCase()} found.</p>
       ) : (
         <ul className="grid">
-          {items.map((s) => (
-            <li key={s.id}>
-              <button
-                type="button"
-                className={`card${s.id === selectedId ? ' selected' : ''}`}
-                aria-pressed={s.id === selectedId}
-                onClick={() => onSelect(s)}
-                title={s.name}
-              >
-                <div className="thumb">
-                  {s.thumbnailUrl ? <img src={s.thumbnailUrl} alt="" /> : <span className="thumb-empty">No preview</span>}
-                  {s.id === sharedId && <span className="live-tag">LIVE</span>}
-                </div>
-                <div className="card-name">
-                  {s.appIconUrl && <img className="icon" src={s.appIconUrl} alt="" />}
-                  <span>{s.name}</span>
-                </div>
-              </button>
-            </li>
-          ))}
+          {items.map((s) => {
+            const isProjTarget = !!projectionDisplayId && s.type === 'screen' && s.displayId === projectionDisplayId
+            return (
+              <li key={s.id}>
+                <button
+                  type="button"
+                  className={`card${s.id === selectedId ? ' selected' : ''}`}
+                  aria-pressed={s.id === selectedId}
+                  onClick={() => onSelect(s)}
+                  title={s.name}
+                >
+                  <div className="thumb">
+                    {s.thumbnailUrl ? <img src={s.thumbnailUrl} alt="" /> : <span className="thumb-empty">No preview</span>}
+                    {s.id === sharedId && <span className="live-tag">LIVE</span>}
+                    {isProjTarget && <span className="proj-tag">PROJECTING</span>}
+                  </div>
+                  <div className="card-name">
+                    {s.appIconUrl && <img className="icon" src={s.appIconUrl} alt="" />}
+                    <span>{s.name}</span>
+                  </div>
+                </button>
+              </li>
+            )
+          })}
         </ul>
       )}
     </section>
   )
 }
 
-function Preview({ stream, selected, starting }: { stream: MediaStream | null; selected: ShareSource | null; starting: boolean }) {
+function Preview({
+  stream,
+  selected,
+  starting,
+  switching
+}: {
+  stream: MediaStream | null
+  selected: ShareSource | null
+  starting: boolean
+  switching: boolean
+}) {
   const ref = useRef<HTMLVideoElement>(null)
+  const keepVideoMounted = !!stream || switching
 
   useEffect(() => {
     const video = ref.current
-    if (!video || !stream) return
-    video.srcObject = stream
-    return () => {
+    if (!video) return
+    if (stream) {
+      video.srcObject = stream
+      void video.play().catch(() => undefined)
+    } else if (!switching) {
       video.srcObject = null
     }
-  }, [stream])
+  }, [stream, switching])
 
-  if (stream) {
+  if (keepVideoMounted) {
     return (
       <div className="preview">
         <video ref={ref} autoPlay muted playsInline aria-label="Live preview of the shared source" />
+        {switching && <span className="switching-badge">Switching…</span>}
       </div>
     )
   }
@@ -318,14 +367,25 @@ function Preview({ stream, selected, starting }: { stream: MediaStream | null; s
           <figcaption>Snapshot — not live. Press Start Sharing to begin.</figcaption>
         </figure>
       ) : (
-        <p>{selected ? 'No snapshot available for this source.' : 'Choose a screen or window to share.'}</p>
+        <p>{selected ? 'No snapshot available (window may be minimized or GPU-rendered).' : 'Choose a screen or window to share.'}</p>
       )}
     </div>
   )
 }
 
-function Diagnostics({ stream, liveTracks }: { stream: MediaStream | null; liveTracks: number }) {
+function Diagnostics({
+  stream,
+  liveTracks,
+  projection,
+  projecting
+}: {
+  stream: MediaStream | null
+  liveTracks: number
+  projection: ProjectionOutputPort
+  projecting: boolean
+}) {
   const settings = stream?.getVideoTracks()[0]?.getSettings()
+  const projStats = projecting ? projection.getPlaybackStats?.() : null
 
   useEffect(() => {
     const s = stream?.getVideoTracks()[0]?.getSettings()
@@ -337,7 +397,12 @@ function Diagnostics({ stream, liveTracks }: { stream: MediaStream | null; liveT
       <span>Live tracks: {liveTracks}</span>
       {settings && (
         <span>
-          {settings.width}×{settings.height} @ {Math.round(settings.frameRate ?? 0)} fps
+          Capture: {settings.width}×{settings.height} @ {Math.round(settings.frameRate ?? 0)} fps
+        </span>
+      )}
+      {projStats && projStats.videoWidth > 0 && (
+        <span>
+          Projection: {projStats.videoWidth}×{projStats.videoHeight} (dropped: {projStats.droppedFrames})
         </span>
       )}
     </footer>

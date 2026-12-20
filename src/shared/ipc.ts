@@ -10,8 +10,12 @@ export const IPC = {
   openProjection: 'projection:open',
   closeProjection: 'projection:close',
   projectionState: 'projection:state',
-  projectionSignal: 'projection:signal'
+  gpuCrashed: 'system:gpu-crashed'
 } as const
+
+export interface ListSourcesOptions {
+  includeThumbnails?: boolean
+}
 
 export type ListSourcesResult =
   | { ok: true; screens: ShareSource[]; windows: ShareSource[] }
@@ -19,23 +23,21 @@ export type ListSourcesResult =
 
 export type PrepareCaptureResult = { ok: true } | { ok: false; code: ErrorCode }
 
-export type OpenProjectionResult = { ok: true; displayId: string } | { ok: false; code: ErrorCode; detail?: string }
+export type OpenProjectionResult =
+  | { ok: true; displayId: string; alreadyOpen: boolean }
+  | { ok: false; code: ErrorCode; detail?: string }
 
 export interface ProjectionWindowState {
   open: boolean
   displayId?: string
   reason?: 'closed' | 'display-removed'
+  shortcutRegistered?: boolean
+  shortcutLabel?: string
 }
-
-export type ProjectionSignal =
-  | { type: 'ready' }
-  | { type: 'offer'; sdp: string }
-  | { type: 'answer'; sdp: string }
-  | { type: 'ice'; candidate: { candidate?: string; sdpMid?: string | null; sdpMLineIndex?: number | null } }
 
 /** Control window API (exposed by preload/index.ts as `window.screenflow`). */
 export interface ScreenFlowApi {
-  listSources(): Promise<ListSourcesResult>
+  listSources(options?: ListSourcesOptions): Promise<ListSourcesResult>
   prepareCapture(sourceId: string): Promise<PrepareCaptureResult>
   clearPendingCapture(): Promise<void>
   listDisplays(): Promise<DisplayInfo[]>
@@ -43,15 +45,7 @@ export interface ScreenFlowApi {
   openProjection(displayId: string): Promise<OpenProjectionResult>
   closeProjection(): Promise<void>
   onProjectionState(cb: (state: ProjectionWindowState) => void): () => void
-  sendProjectionSignal(signal: ProjectionSignal): Promise<void>
-  onProjectionSignal(cb: (signal: ProjectionSignal) => void): () => void
-}
-
-/** Minimal projection window API (exposed by preload/projection.ts as `window.projectionBridge`). */
-export interface ProjectionBridgeApi {
-  sendSignal(signal: ProjectionSignal): Promise<void>
-  onSignal(cb: (signal: ProjectionSignal) => void): () => void
-  requestClose(): Promise<void>
+  onGpuCrashed(cb: (reason: string) => void): () => void
 }
 
 // Electron source ids look like "screen:0:0" or "window:132456:0".
@@ -64,13 +58,4 @@ export function isValidSourceId(value: unknown): value is string {
 
 export function isValidDisplayId(value: unknown): value is string {
   return typeof value === 'string' && DISPLAY_ID_PATTERN.test(value)
-}
-
-export function isValidProjectionSignal(value: unknown): value is ProjectionSignal {
-  if (!value || typeof value !== 'object') return false
-  const v = value as Record<string, unknown>
-  if (v.type === 'ready') return true
-  if ((v.type === 'offer' || v.type === 'answer') && typeof v.sdp === 'string') return true
-  if (v.type === 'ice' && v.candidate && typeof v.candidate === 'object') return true
-  return false
 }

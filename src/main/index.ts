@@ -12,7 +12,6 @@ import {
 } from 'electron'
 import {
   IPC,
-  isValidProjectionSignal,
   type ListSourcesResult,
   type OpenProjectionResult,
   type PrepareCaptureResult
@@ -21,7 +20,7 @@ import type { DisplayInfo } from '../shared/types'
 import { findSource, listShareSources, type GetSources } from './sources/sourceManager'
 import { DisplayMediaGate } from './capture/displayMediaGate'
 import { normalizeDisplays } from './projection/displayManager'
-import { ProjectionManager, projectionPreloadPath } from './projection/projectionManager'
+import { PROJECTION_FRAME_NAME, ProjectionManager } from './projection/projectionManager'
 import { runSmoke } from './devSmoke'
 
 const SMOKE = process.argv.includes('--smoke') && !app.isPackaged
@@ -44,11 +43,6 @@ function isControlFrame(frame: WebFrameMain | null | undefined): boolean {
 
 function isControlSender(event: IpcMainInvokeEvent): boolean {
   return event.sender === mainWindow?.webContents && isControlFrame(event.senderFrame)
-}
-
-function isProjectionSender(event: IpcMainInvokeEvent): boolean {
-  const wc = projectionManager?.getWebContents()
-  return !!wc && event.sender === wc
 }
 
 function isControlContents(contents: WebContents | null): boolean {
@@ -84,7 +78,37 @@ function createMainWindow(): BrowserWindow {
   })
 
   win.once('ready-to-show', () => win.show())
-  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+
+  // Only allow opening the authorized same-process Projection window; deny all other popups.
+  win.webContents.setWindowOpenHandler(({ frameName }) => {
+    if (frameName === PROJECTION_FRAME_NAME && projectionManager?.hasPendingOpen()) {
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          frame: false,
+          show: false,
+          backgroundColor: '#000000',
+          autoHideMenuBar: true,
+          resizable: true,
+          movable: true,
+          fullscreenable: false,
+          skipTaskbar: false,
+          title: 'ScreenFlow Projection',
+          webPreferences: {
+            contextIsolation: true,
+            nodeIntegration: false,
+            sandbox: true
+          }
+        }
+      }
+    }
+    return { action: 'deny' }
+  })
+
+  win.webContents.on('did-create-window', (childWin) => {
+    projectionManager?.attachWindow(childWin)
+  })
+
   win.webContents.on('will-navigate', (event) => event.preventDefault())
   win.on('closed', () => {
     gate.clear()
@@ -97,14 +121,14 @@ function createMainWindow(): BrowserWindow {
 }
 
 function registerIpc(): void {
-  ipcMain.handle(IPC.listSources, async (event): Promise<ListSourcesResult> => {
+  ipcMain.handle(IPC.listSources, async (event, rawOptions?: { includeThumbnails?: boolean }): Promise<ListSourcesResult> => {
     if (!isControlSender(event) || !mainWindow) return { ok: false, code: 'UNAUTHORIZED_SENDER' }
     try {
-      // Never offer ScreenFlow's control or projection window as a capture source.
       const exclude = [mainWindow.getMediaSourceId()]
       const projId = projectionManager?.getMediaSourceId()
       if (projId) exclude.push(projId)
-      return { ok: true, ...(await listShareSources(getSources, exclude)) }
+      const includeThumbnails = rawOptions?.includeThumbnails !== false
+      return { ok: true, ...(await listShareSources(getSources, exclude, includeThumbnails)) }
     } catch (err) {
       return { ok: false, code: 'SOURCES_UNAVAILABLE', detail: err instanceof Error ? err.message : String(err) }
     }
@@ -126,23 +150,11 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.openProjection, (event, displayId: unknown): OpenProjectionResult => {
     if (!isControlSender(event) || !projectionManager) return { ok: false, code: 'UNAUTHORIZED_SENDER' }
-    return projectionManager.open(displayId)
+    return projectionManager.prepareOpen(displayId)
   })
 
   ipcMain.handle(IPC.closeProjection, (event) => {
-    if (!projectionManager) return
-    if (isControlSender(event) || isProjectionSender(event)) {
-      projectionManager.close('closed')
-    }
-  })
-
-  ipcMain.handle(IPC.projectionSignal, (event, signal: unknown) => {
-    if (!isValidProjectionSignal(signal) || !projectionManager) return
-    if (isControlSender(event)) {
-      projectionManager.forwardSignalToProjection(signal)
-    } else if (isProjectionSender(event) && mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send(IPC.projectionSignal, signal)
-    }
+    if (isControlSender(event)) projectionManager?.close('closed')
   })
 }
 
@@ -184,16 +196,26 @@ function registerDisplayListeners(): void {
   })
 }
 
-app.whenReady().then(() => {
-  projectionManager = new ProjectionManager(
-    projectionPreloadPath(__dirname),
-    (win) => loadRendererPage(win, 'projection'),
-    (state) => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send(IPC.projectionState, state)
-      }
+app.on('child-process-gone', (_event, details) => {
+  if (details.type === 'GPU') {
+    console.warn(`[ScreenFlow] GPU process gone: ${details.reason}`)
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send(IPC.gpuCrashed, details.reason)
     }
-  )
+  }
+})
+
+app.whenReady().then(() => {
+  void app
+    .getGPUInfo('basic')
+    .then((info) => console.info('[ScreenFlow] GPU info', info))
+    .catch(() => undefined)
+
+  projectionManager = new ProjectionManager((state) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send(IPC.projectionState, state)
+    }
+  })
   registerIpc()
   registerSessionHandlers()
   registerDisplayListeners()
@@ -202,3 +224,4 @@ app.whenReady().then(() => {
 })
 
 app.on('window-all-closed', () => app.quit())
+app.on('will-quit', () => projectionManager?.close('closed'))

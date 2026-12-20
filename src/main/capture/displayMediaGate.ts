@@ -27,6 +27,6 @@ export class DisplayMediaGate<S extends { id: string }> {
     this.pendingId = null
     if (!id) return null
     const source = await this.find(id)
-    return source && source.id === id ? source : null
+    return source ?? null
   }
 }

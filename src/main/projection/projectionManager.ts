@@ -1,32 +1,35 @@
-import { join } from 'node:path'
-import { BrowserWindow, screen, type Display, type Rectangle, type WebContents } from 'electron'
 import {
-  IPC,
+  BrowserWindow,
+  globalShortcut,
+  powerSaveBlocker,
+  screen,
+  type Display,
+  type Rectangle
+} from 'electron'
+import {
   isValidDisplayId,
   type OpenProjectionResult,
-  type ProjectionSignal,
   type ProjectionWindowState
 } from '../../shared/ipc'
 
+export const PROJECTION_FRAME_NAME = 'screenflow-projection'
+export const EXIT_SHORTCUT = 'CommandOrControl+Shift+F12'
+const EXIT_SHORTCUT_LABEL = 'Ctrl+Shift+F12'
+
 /**
- * Owns the dedicated content-only Projection BrowserWindow on a chosen display.
- * Handles Windows mixed-DPI fullscreen placement, display removal, and metrics changes.
+ * Manages the frameless borderless Projection BrowserWindow created via same-process
+ * window.open() (No re-encode direct MediaStream). Handles mixed-DPI placement,
+ * display-removed / metrics-changed recovery, global exit shortcut, and display sleep lock.
  */
 export class ProjectionManager {
   private win: BrowserWindow | null = null
   private activeDisplayId: string | null = null
+  private pendingDisplayId: string | null = null
   private closingReason: 'closed' | 'display-removed' | null = null
-  private pendingLeaveListener: (() => void) | null = null
+  private powerBlockerId: number | null = null
+  private shortcutRegistered = false
 
-  constructor(
-    private readonly preloadPath: string,
-    private readonly loadProjectionUrl: (win: BrowserWindow) => void,
-    private readonly onStateChange: (state: ProjectionWindowState) => void
-  ) {}
-
-  getWebContents(): WebContents | null {
-    return this.win && !this.win.isDestroyed() ? this.win.webContents : null
-  }
+  constructor(private readonly onStateChange: (state: ProjectionWindowState) => void) {}
 
   getMediaSourceId(): string | null {
     return this.win && !this.win.isDestroyed() ? this.win.getMediaSourceId() : null
@@ -40,63 +43,65 @@ export class ProjectionManager {
     return !!this.win && !this.win.isDestroyed()
   }
 
+  hasPendingOpen(): boolean {
+    return this.pendingDisplayId !== null
+  }
+
   getActiveDisplayId(): string | null {
     return this.activeDisplayId
   }
 
-  open(displayId: unknown): OpenProjectionResult {
+  /**
+   * Authorizes opening a new projection window on `displayId`, or immediately moves
+   * the already-open projection window to `displayId` without OS fullscreen animation.
+   */
+  prepareOpen(displayId: unknown): OpenProjectionResult {
     if (!isValidDisplayId(displayId)) return { ok: false, code: 'DISPLAY_NOT_FOUND' }
     const target = screen.getAllDisplays().find((d) => String(d.id) === displayId)
     if (!target) return { ok: false, code: 'DISPLAY_NOT_FOUND' }
 
     if (this.win && !this.win.isDestroyed()) {
-      if (this.activeDisplayId === displayId && this.win.isFullScreen()) {
-        return { ok: true, displayId }
-      }
       this.activeDisplayId = displayId
-      this.placeFullscreen(this.win, target)
-      this.onStateChange({ open: true, displayId })
-      return { ok: true, displayId }
+      this.placeBorderless(this.win, target)
+      this.onStateChange({
+        open: true,
+        displayId,
+        shortcutRegistered: this.shortcutRegistered,
+        shortcutLabel: EXIT_SHORTCUT_LABEL
+      })
+      return { ok: true, displayId, alreadyOpen: true }
     }
 
-    // Keep resizable/movable true on frameless window so Windows allows cross-monitor setBounds across DPIs.
-    const win = new BrowserWindow({
-      x: target.bounds.x,
-      y: target.bounds.y,
-      width: target.bounds.width,
-      height: target.bounds.height,
-      frame: false,
-      show: false,
-      backgroundColor: '#000000',
-      autoHideMenuBar: true,
-      resizable: true,
-      movable: true,
-      fullscreenable: true,
-      title: 'ScreenFlow Projection',
-      webPreferences: {
-        preload: this.preloadPath,
-        contextIsolation: true,
-        nodeIntegration: false,
-        sandbox: true
-      }
-    })
+    this.pendingDisplayId = displayId
+    return { ok: true, displayId, alreadyOpen: false }
+  }
 
-    this.win = win
-    this.activeDisplayId = displayId
+  /** Attaches the child BrowserWindow created by Control Renderer's window.open(). */
+  attachWindow(childWin: BrowserWindow): void {
+    const displayId = this.pendingDisplayId
+    this.pendingDisplayId = null
+
+    const target =
+      (displayId ? screen.getAllDisplays().find((d) => String(d.id) === displayId) : undefined) ??
+      screen.getPrimaryDisplay()
+
+    this.win = childWin
+    this.activeDisplayId = String(target.id)
     this.closingReason = null
 
-    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-    win.webContents.on('will-navigate', (e) => e.preventDefault())
+    childWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    childWin.webContents.on('will-navigate', (e) => e.preventDefault())
 
-    win.once('ready-to-show', () => {
-      if (win.isDestroyed()) return
-      this.placeFullscreen(win, target)
-      // Keep the Control window focused on the primary display when projecting to a secondary display.
-      win.showInactive()
-    })
+    this.placeBorderless(childWin, target)
+    // Keep Control window focused on the primary display when opening on a secondary display.
+    childWin.showInactive()
 
-    win.on('closed', () => {
-      this.clearPendingLeave(win)
+    this.startPowerBlocker()
+    this.registerExitShortcut()
+
+    childWin.on('closed', () => {
+      this.stopPowerBlocker()
+      this.unregisterExitShortcut()
       const reason = this.closingReason ?? 'closed'
       this.closingReason = null
       this.win = null
@@ -104,18 +109,23 @@ export class ProjectionManager {
       this.onStateChange({ open: false, reason })
     })
 
-    this.loadProjectionUrl(win)
-    this.onStateChange({ open: true, displayId })
-    return { ok: true, displayId }
+    this.onStateChange({
+      open: true,
+      displayId: this.activeDisplayId,
+      shortcutRegistered: this.shortcutRegistered,
+      shortcutLabel: EXIT_SHORTCUT_LABEL
+    })
   }
 
   close(reason: 'closed' | 'display-removed' = 'closed'): void {
+    this.pendingDisplayId = null
     if (!this.win || this.win.isDestroyed()) {
+      this.stopPowerBlocker()
+      this.unregisterExitShortcut()
       this.win = null
       this.activeDisplayId = null
       return
     }
-    this.clearPendingLeave(this.win)
     this.closingReason = reason
     this.win.close()
   }
@@ -129,52 +139,54 @@ export class ProjectionManager {
   handleDisplayMetricsChanged(display: Display): void {
     if (!this.win || this.win.isDestroyed()) return
     if (this.activeDisplayId && String(display.id) === this.activeDisplayId) {
-      this.placeFullscreen(this.win, display)
-    }
-  }
-
-  forwardSignalToProjection(signal: ProjectionSignal): void {
-    if (this.win && !this.win.isDestroyed()) {
-      this.win.webContents.send(IPC.projectionSignal, signal)
-    }
-  }
-
-  private clearPendingLeave(win: BrowserWindow): void {
-    if (this.pendingLeaveListener) {
-      win.removeListener('leave-full-screen', this.pendingLeaveListener)
-      this.pendingLeaveListener = null
+      this.placeBorderless(this.win, display)
     }
   }
 
   /**
-   * Positions a BrowserWindow on `display` cleanly across mixed Windows DPI scales.
-   * Waits for Windows to finish exiting fullscreen before moving to the new monitor.
+   * Places a frameless borderless window covering `display.bounds` above taskbar without
+   * triggering Windows OS fullscreen enter/leave animations.
    */
-  private placeFullscreen(win: BrowserWindow, display: Display): void {
-    this.clearPendingLeave(win)
+  private placeBorderless(win: BrowserWindow, display: Display): void {
+    win.setAlwaysOnTop(true, 'screen-saver')
+    // Two setBounds calls handle Windows mixed-DPI (e.g. 125% <-> 300%) accurately.
+    win.setBounds(display.bounds)
+    win.setBounds(display.bounds)
+  }
 
-    const applyBoundsAndFullscreen = () => {
-      if (win.isDestroyed()) return
-      // Setting bounds twice on Windows moves into the target display's DPI first, then applies exact DIP size.
-      win.setBounds(display.bounds)
-      win.setBounds(display.bounds)
-      win.setFullScreen(true)
-    }
-
-    if (win.isFullScreen()) {
-      const onLeave = () => {
-        this.pendingLeaveListener = null
-        applyBoundsAndFullscreen()
-      }
-      this.pendingLeaveListener = onLeave
-      win.once('leave-full-screen', onLeave)
-      win.setFullScreen(false)
-    } else {
-      applyBoundsAndFullscreen()
+  private startPowerBlocker(): void {
+    if (this.powerBlockerId === null) {
+      this.powerBlockerId = powerSaveBlocker.start('prevent-display-sleep')
     }
   }
-}
 
-export function projectionPreloadPath(mainDir: string): string {
-  return join(mainDir, '../preload/projection.js')
+  private stopPowerBlocker(): void {
+    if (this.powerBlockerId !== null) {
+      if (powerSaveBlocker.isStarted(this.powerBlockerId)) {
+        powerSaveBlocker.stop(this.powerBlockerId)
+      }
+      this.powerBlockerId = null
+    }
+  }
+
+  private registerExitShortcut(): void {
+    this.unregisterExitShortcut()
+    try {
+      this.shortcutRegistered = globalShortcut.register(EXIT_SHORTCUT, () => {
+        this.close('closed')
+      })
+      if (!this.shortcutRegistered) {
+        console.warn(`[ScreenFlow] Could not register global exit shortcut ${EXIT_SHORTCUT} (in use by another app)`)
+      }
+    } catch {
+      this.shortcutRegistered = false
+    }
+  }
+
+  private unregisterExitShortcut(): void {
+    if (this.shortcutRegistered) {
+      globalShortcut.unregister(EXIT_SHORTCUT)
+      this.shortcutRegistered = false
+    }
+  }
 }
