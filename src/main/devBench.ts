@@ -1,5 +1,6 @@
 import { app, BrowserWindow, ipcMain, screen } from 'electron'
 import { IPC } from '../shared/ipc'
+import type { GateTimings } from './capture/displayMediaGate'
 import type { ProjectionManager } from './projection/projectionManager'
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -63,7 +64,8 @@ function installKillSwitch(cleanup: () => void): () => void {
 export async function runBench(
   control: BrowserWindow,
   projection: ProjectionManager,
-  mode: 'headless' | 'visual'
+  mode: 'headless' | 'visual',
+  getGateTimings?: () => GateTimings
 ): Promise<void> {
   const helperWindows: BrowserWindow[] = []
   const cleanupAll = () => {
@@ -381,6 +383,86 @@ export async function runBench(
           expectedFrames,
           ...stats
         }
+      })
+
+      // Scenario 6 (Part D): Source-switch phase breakdown (Screen vs Window separately, 5 switches each)
+      await runScenario('switchLatencyPhases', 35_000, async () => {
+        const animWin = new BrowserWindow({
+          x: helperDisplay.bounds.x + 60,
+          y: helperDisplay.bounds.y + 60,
+          width: 960,
+          height: 600,
+          title: 'SF Bench Switch Anim',
+          show: false,
+          focusable: false,
+          skipTaskbar: true,
+          webPreferences: { backgroundThrottling: false }
+        })
+        helperWindows.push(animWin)
+        await animWin.loadURL(
+          'data:text/html,' +
+            encodeURIComponent(`<!doctype html><title>SF Bench Switch Anim</title><body style="margin:0;background:#111;overflow:hidden"><canvas id="c" width="960" height="600"></canvas><script>
+            const g=document.getElementById('c').getContext('2d');let f=0;
+            function loop(){f++;g.fillStyle='#111';g.fillRect(0,0,960,600);g.fillStyle='#46c97a';g.fillRect((f*11)%880,60,80,480);requestAnimationFrame(loop)}
+            requestAnimationFrame(loop);</script></body>`)
+        )
+        animWin.showInactive()
+        await sleep(400)
+
+        const allWins = await js<{ windows: Array<{ id: string; name: string }> }>('return window.screenflow.listSources({ includeThumbnails: false })')
+        const animSrc = allWins.windows.find((w) => w.name === 'SF Bench Switch Anim')
+        if (!animSrc) throw new Error('SF Bench Switch Anim not found')
+
+        const winJson = JSON.stringify({ ...animSrc, type: 'window' })
+        await js(`
+          await window.__sf.sessionManager.start(${screen0Json});
+          await window.__sf.sessionManager.setProjection(true, ${JSON.stringify(preferredDisplay.id)});
+        `)
+
+        const measureSwitch = async (targetJson: string) => {
+          const r = await js<{ totalMs: number; prepareMs: number; getDisplayMediaMs: number; firstFrameMs: number }>(`
+            const { sessionManager: m, engine: e, projection: p } = window.__sf;
+            const t0 = performance.now();
+            await m.start(${targetJson});
+            const tAfterStart = performance.now();
+            const pv = p.getVideoElement();
+            await new Promise(res => {
+              const guard = setTimeout(res, 1500);
+              if (pv) pv.requestVideoFrameCallback(() => { clearTimeout(guard); res(); });
+              else { clearTimeout(guard); res(); }
+            });
+            const tEnd = performance.now();
+            const et = e.getLastTimings();
+            return {
+              totalMs: Math.round((tEnd - t0) * 10) / 10,
+              prepareMs: et.prepareMs,
+              getDisplayMediaMs: et.getDisplayMediaMs,
+              firstFrameMs: Math.round((tEnd - tAfterStart) * 10) / 10
+            };
+          `)
+          const gt = getGateTimings?.() ?? { prepareGetSourcesMs: 0, consumeGetSourcesMs: 0 }
+          return { ...r, ...gt }
+        }
+
+        const winSamples: Array<Awaited<ReturnType<typeof measureSwitch>>> = []
+        const scrSamples: Array<Awaited<ReturnType<typeof measureSwitch>>> = []
+        for (let i = 0; i < 5; i++) {
+          winSamples.push(await measureSwitch(winJson))
+          scrSamples.push(await measureSwitch(screen0Json))
+        }
+
+        await js('await window.__sf.sessionManager.stop()')
+        if (!animWin.isDestroyed()) animWin.close()
+
+        const summarize = (list: typeof winSamples) => ({
+          totalMs: { median: percentile(list.map((x) => x.totalMs), 50), p95: percentile(list.map((x) => x.totalMs), 95) },
+          getSources1Ms: { median: percentile(list.map((x) => x.prepareGetSourcesMs), 50), p95: percentile(list.map((x) => x.prepareGetSourcesMs), 95) },
+          getSources2Ms: { median: percentile(list.map((x) => x.consumeGetSourcesMs), 50), p95: percentile(list.map((x) => x.consumeGetSourcesMs), 95) },
+          getDisplayMediaMs: { median: percentile(list.map((x) => x.getDisplayMediaMs), 50), p95: percentile(list.map((x) => x.getDisplayMediaMs), 95) },
+          firstFrameMs: { median: percentile(list.map((x) => x.firstFrameMs), 50), p95: percentile(list.map((x) => x.firstFrameMs), 95) }
+        })
+
+        return { window: summarize(winSamples), screen: summarize(scrSamples) }
       })
     } else {
       // Tier 3 (visual, invasive — ONLY run when user explicitly runs `npm run bench:visual`)

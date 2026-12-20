@@ -13,6 +13,11 @@ export class CaptureEngine {
   private stream: MediaStream | null = null
   private generation = 0
   private readonly endedListeners = new Set<() => void>()
+  private lastCaptureMs = { prepareMs: 0, getDisplayMediaMs: 0 }
+
+  getLastTimings(): { prepareMs: number; getDisplayMediaMs: number } {
+    return { ...this.lastCaptureMs }
+  }
 
   constructor(
     private readonly bridge: CaptureBridge,
@@ -38,7 +43,9 @@ export class CaptureEngine {
     if (this.stream) throw new CaptureError('ALREADY_CAPTURING')
     const gen = ++this.generation
 
+    const tPrep = performance.now()
     const prepared = await this.bridge.prepareCapture(sourceId)
+    this.lastCaptureMs.prepareMs = Math.round((performance.now() - tPrep) * 10) / 10
     if (!prepared.ok) throw new CaptureError(prepared.code)
     if (gen !== this.generation) {
       await this.bridge.clearPendingCapture()
@@ -46,10 +53,12 @@ export class CaptureEngine {
     }
 
     let stream: MediaStream
+    const tGdm = performance.now()
     try {
       // Request with video: true so Chromium never rejects a window/monitor with
       // "AbortError: Invalid capture constraints"; apply conservative limits best-effort below.
       stream = await this.getDisplayMedia({ audio: false, video: true })
+      this.lastCaptureMs.getDisplayMediaMs = Math.round((performance.now() - tGdm) * 10) / 10
     } catch (err) {
       await this.bridge.clearPendingCapture()
       throw mapDisplayMediaError(err)

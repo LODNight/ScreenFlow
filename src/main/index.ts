@@ -231,8 +231,8 @@ app.whenReady().then(() => {
   registerDisplayListeners()
   mainWindow = createMainWindow()
   if (SMOKE) void runSmoke(mainWindow, projectionManager)
-  else if (BENCH_HEADLESS) void runBench(mainWindow, projectionManager, 'headless')
-  else if (BENCH_VISUAL) void runBench(mainWindow, projectionManager, 'visual')
+  else if (BENCH_HEADLESS) void runBench(mainWindow, projectionManager, 'headless', () => gate.getLastTimings())
+  else if (BENCH_VISUAL) void runBench(mainWindow, projectionManager, 'visual', () => gate.getLastTimings())
 })
 
 app.on('window-all-closed', () => app.quit())
