@@ -50,6 +50,7 @@ function makeFakeWindow() {
   const win = {
     isDestroyed: () => destroyed,
     getBounds: () => bounds,
+    getContentBounds: () => bounds,
     getMediaSourceId: () => 'window:777:0',
     setBounds,
     setAlwaysOnTop,
@@ -83,17 +84,18 @@ describe('ProjectionManager (mocked multi-monitor 125% & 300%)', () => {
     expect(fake.setAlwaysOnTop).toHaveBeenCalledWith(true, 'screen-saver')
     // Two setBounds calls for Windows mixed-DPI accuracy
     expect(fake.setBounds).toHaveBeenCalledTimes(2)
-    expect(fake.win.getBounds()).toEqual({ x: 1536, y: 0, width: 1280, height: 720 })
+    expect(fake.win.getContentBounds()).toEqual({ x: 1536, y: 0, width: 1280, height: 720 })
     expect(fake.showInactive).toHaveBeenCalledTimes(1)
     expect(hoisted.powerStart).toHaveBeenCalledWith('prevent-display-sleep')
     expect(hoisted.shortcutRegister).toHaveBeenCalledWith(EXIT_SHORTCUT, expect.any(Function))
 
     // Move to primary 125% display without re-opening
     expect(mgr.prepareOpen('10')).toEqual({ ok: true, displayId: '10', alreadyOpen: true })
-    expect(fake.win.getBounds()).toEqual({ x: 0, y: 0, width: 1536, height: 960 })
+    expect(fake.win.getContentBounds()).toEqual({ x: 0, y: 0, width: 1536, height: 960 })
 
     // Move back to 300% display, then simulate display disconnect
     expect(mgr.prepareOpen('20')).toEqual({ ok: true, displayId: '20', alreadyOpen: true })
+    expect(fake.win.getContentBounds()).toEqual({ x: 1536, y: 0, width: 1280, height: 720 })
     mgr.handleDisplayRemoved(hoisted.displays[1] as unknown as Display)
 
     expect(fake.close).toHaveBeenCalledTimes(1)

@@ -41,6 +41,10 @@ export class ProjectionManager {
     return this.win && !this.win.isDestroyed() ? this.win.getBounds() : null
   }
 
+  getContentBounds(): Rectangle | null {
+    return this.win && !this.win.isDestroyed() ? this.win.getContentBounds() : null
+  }
+
   isOpen(): boolean {
     return !!this.win && !this.win.isDestroyed()
   }
@@ -153,18 +157,13 @@ export class ProjectionManager {
   /**
    * Places a frameless borderless window covering `display.bounds` above taskbar without
    * triggering Windows OS fullscreen enter/leave animations.
+   * Requires resizable: true on Windows mixed-DPI; two setBounds calls place getContentBounds()
+   * with 0px error across 125% <-> 300% displays (outer getBounds() includes 1-2px WS_THICKFRAME).
    */
   private placeBorderless(win: BrowserWindow, display: Display): void {
-    const targetId = String(display.id)
     win.setAlwaysOnTop(true, this.benchMode ? 'floating' : 'screen-saver')
-    // Move + size twice synchronously, then re-assert once after Windows processes WM_DPICHANGED (125% <-> 300%).
     win.setBounds(display.bounds)
     win.setBounds(display.bounds)
-    setTimeout(() => {
-      if (!win.isDestroyed() && this.activeDisplayId === targetId) {
-        win.setBounds(display.bounds)
-      }
-    }, 40)
   }
 
   private startPowerBlocker(): void {

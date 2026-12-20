@@ -397,7 +397,7 @@ export async function runBench(
             : [preferredDisplay]
 
         const moveMs: number[] = []
-        const mismatches: Array<{ i: number; actual: unknown; expected: unknown }> = []
+        const mismatches: Array<{ i: number; actual: unknown; outer?: unknown; expected: unknown }> = []
         let exact = 0
         for (let i = 0; i < 10; i++) {
           const dest = targetList[i % targetList.length]!
@@ -405,12 +405,13 @@ export async function runBench(
           await js(`await window.__sf.sessionManager.setProjection(true, ${JSON.stringify(dest.id)})`)
           await sleep(60)
           moveMs.push(Math.round((performance.now() - t0) * 10) / 10)
-          const actual = projection.getBounds()
+          const actual = projection.getContentBounds()
+          const outer = projection.getBounds()
           const expected = screen.getAllDisplays().find((d) => String(d.id) === dest.id)?.bounds
           if (actual && expected && actual.x === expected.x && actual.y === expected.y && actual.width === expected.width && actual.height === expected.height) {
             exact++
           } else {
-            mismatches.push({ i, actual, expected })
+            mismatches.push({ i, actual, outer, expected })
           }
         }
         await js('await window.__sf.sessionManager.stop()')
